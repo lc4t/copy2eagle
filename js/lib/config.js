@@ -8,7 +8,7 @@ const {
   ALLOWED_DUPLICATE_STRATEGIES,
   ERROR_CODES,
 } = require('./constants')
-const { getHostname } = require('./utils')
+const { getHostname, errorDetail } = require('./utils')
 const { state, setLastError } = require('./state')
 
 // v1.5：自定义命名模板（F13）默认值——还原 v1.4 行为
@@ -24,11 +24,9 @@ function buildDefaults() {
     version: CONFIG_VERSION,
     enabled: false,
     folderId: null,
-    // 多文件夹路由（v1.4 / F12）：按来源分流
-    // null = 使用主 folderId；string = 该来源专属文件夹
-    folderIdScreenshot: null,
-    folderIdClipboard: null,
-    folderIdFiles: null,
+    needsFolderConfirmation: false,
+    resumeOnConfirm: false,
+    legacyFolders: null,
     intervalMs: 1000,
     tags: defaultTags(),
     notifyOnImport: true,
@@ -54,10 +52,7 @@ function normalizeConfig(raw) {
   }
   if (typeof merged.importMixedContent !== 'boolean') merged.importMixedContent = true
   if (typeof merged.importMultipleFiles !== 'boolean') merged.importMultipleFiles = false
-  // 路由字段：必须是 string 或 null
-  for (const k of ['folderIdScreenshot', 'folderIdClipboard', 'folderIdFiles']) {
-    if (typeof merged[k] !== 'string' || !merged[k]) merged[k] = null
-  }
+  migrateFolders(merged)
   // 模板：空 / 非 string → 用默认
   if (typeof merged.nameTemplate !== 'string' || !merged.nameTemplate.trim()) {
     merged.nameTemplate = DEFAULT_NAME_TEMPLATE
@@ -65,31 +60,39 @@ function normalizeConfig(raw) {
   return merged
 }
 
-/**
- * 根据来源解析目标文件夹（v1.4 / F12）。
- * @param {'screenshot'|'clipboard'|'files'} source
- * @returns {string|null}
- */
-function resolveTargetFolder(source, config) {
-  const c = config || state.config || buildDefaults()
-  if (source === 'screenshot' && c.folderIdScreenshot) return c.folderIdScreenshot
-  if (source === 'clipboard' && c.folderIdClipboard) return c.folderIdClipboard
-  if (source === 'files' && c.folderIdFiles) return c.folderIdFiles
-  return c.folderId
+const previousKeys = ['folderIdScreenshot', 'folderIdClipboard', 'folderIdFiles']
+
+function legacyFolderIds(config) {
+  const ids = [config.folderId, ...previousKeys.map(key => config[key])]
+  return [...new Set(ids.filter(id => typeof id === 'string' && id))]
 }
 
-/**
- * 列出当前配置里所有被使用的 folderId（去重）。
- * 用于 enable 时一次性 backfill。
- */
-function getActiveFolderIds(config) {
-  const c = config || state.config || buildDefaults()
-  const ids = new Set()
-  if (c.folderId) ids.add(c.folderId)
-  if (c.folderIdScreenshot) ids.add(c.folderIdScreenshot)
-  if (c.folderIdClipboard) ids.add(c.folderIdClipboard)
-  if (c.folderIdFiles) ids.add(c.folderIdFiles)
-  return Array.from(ids)
+// v2 → v3。读配置不回写磁盘，下次保存时一起归档旧值。归档不参与导入或去重。
+function migrateFolders(config) {
+  const legacy = { folderId: config.folderId }
+  let hasPrevious = false
+  for (const key of previousKeys) {
+    const value = config[key]
+    if (typeof value === 'string' && value) {
+      legacy[key] = value
+      hasPrevious = true
+    }
+    delete config[key]
+  }
+  if (hasPrevious) {
+    config.legacyFolders = legacy
+    if (legacyFolderIds(legacy).some(id => id !== config.folderId)) {
+      config.needsFolderConfirmation = true
+      config.resumeOnConfirm = config.enabled
+    }
+  }
+  config.needsFolderConfirmation = config.needsFolderConfirmation === true
+  config.resumeOnConfirm = config.needsFolderConfirmation && config.resumeOnConfirm === true
+  if (config.needsFolderConfirmation) config.enabled = false
+}
+
+function getActiveFolderIds(config = state.config) {
+  return config?.folderId && !config.needsFolderConfirmation ? [config.folderId] : []
 }
 
 function loadConfig() {
@@ -97,7 +100,7 @@ function loadConfig() {
     const raw = localStorage.getItem(CONFIG_KEY)
     state.config = normalizeConfig(raw ? JSON.parse(raw) : {})
   } catch (err) {
-    eagle.log.warn(`[clipboard-watcher] load config failed: ${err && err.message ? err.message : err}`)
+    eagle.log.warn(`[clipboard-watcher] load config failed: ${errorDetail(err, err?.message || err)}`)
     state.config = buildDefaults()
     setLastError(ERROR_CODES.CONFIG_LOAD_FAILED)
   }
@@ -105,11 +108,13 @@ function loadConfig() {
 }
 
 function saveConfig(patch) {
-  state.config = normalizeConfig(Object.assign({}, state.config || buildDefaults(), patch))
+  const next = normalizeConfig(Object.assign({}, state.config || buildDefaults(), patch))
   try {
-    localStorage.setItem(CONFIG_KEY, JSON.stringify(state.config))
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(next))
+    state.config = next
+    if (state.lastError === ERROR_CODES.CONFIG_SAVE_FAILED) setLastError(null)
   } catch (err) {
-    eagle.log.error(`[clipboard-watcher] save config failed: ${err && err.message ? err.message : err}`)
+    eagle.log.error(`[clipboard-watcher] save config failed: ${errorDetail(err, err?.message || err)}`)
     setLastError(ERROR_CODES.CONFIG_SAVE_FAILED)
     throw err
   }
@@ -122,7 +127,7 @@ module.exports = {
   loadConfig,
   saveConfig,
   defaultTags,
-  resolveTargetFolder,
+  legacyFolderIds,
   getActiveFolderIds,
   DEFAULT_NAME_TEMPLATE,
 }

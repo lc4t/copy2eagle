@@ -1,94 +1,76 @@
-# v1.5.8 Plugin Center 复审清单
+# 1.6.0 双平台发布与复审清单
 
-> 本清单列出代码完成后仍需 GUI、设计资产或账户权限的步骤。
+[GitHub 下载](https://github.com/lc4t/copy2eagle/releases/tag/v1.6.0)和 Eagle 插件中心使用同一份安装包。文件名可以不同，内容必须相同。这里列出检查方法，实装结果、截图和日志单独保存。
 
-## 0. 前置确认
+## 1. 辨认安装包
 
-- [x] 仓库当前为 **public**
-- [ ] 最终发布渠道：
-  - [x] Eagle Plugin Center（首要）
-  - [x] GitHub Release
-  - [ ] 直接分发 `.eagleplugin` 文件给特定用户（备用）
+| 核对项 | 预期值 |
+|---|---|
+| 名称 | 剪贴板图片留存 / Clipboard Image Archive |
+| 标识 | `06343a32-d63f-4a04-bdcc-a0ca1e6f12aa` |
+| 版本和许可 | 1.6.0，MIT |
+| 平台 | platform 和 arch 均为 all |
+| 模式 | serviceMode 开启，devTools 关闭 |
+| GitHub 附件 | `eagle-clipboard-watcher.eagleplugin` |
+| Eagle 导出文件 | `eagle-clipboard-watcher-1.6.0-macos-windows.eagleplugin` |
+| 大小 | 178,831 字节 |
 
-## 1. 设计资产（必须）
+以下校验值使用 SHA-256。重新导出后请重新计算，并重做两端实装。
 
-| 资产 | 规格 | 当前 | 来源建议 |
-|---|---|---|---|
-| Plugin Logo | 至少 256×256 PNG，透明背景，按官方模板留白 | ✅ `logo.png` 为 512×512 RGBA，32×32 可读 | F1：蓝色剪贴板图片流入归档盒 |
-| Plugin Center 首图 / 封面图 | 必须大于 1560×1040 px，按 3:2 比例 | ✅ `assets/plugin-center/cover-1800x1200.png` | 蓝色归档背景 + 真实插件面板 |
-| 功能截图（README + Plugin Center） | 1280×800 以上，建议 3–5 张 | ✅ 3 张 1280×800 脱敏成品 | 主面板 / Eagle 导入结果 / 高级设置 |
+- 整包为 `d76563f78455d8eca3913d3eaf50070d57a739d0b5bc7e1aadcc81918a3580dd`。
+- `js/bundle.js` 为 `a6a0f623321c20b2b5ab652f582a8d42b9845de1148e5dd34fd2e668fcd2a587`。
 
-**建议风格**：
-- 主色调用 `#1677ff`（当前 UI 蓝），避免视觉杂乱
-- 封面图突出一句话价值主张："复制图片自动出现在 Eagle"
-- 截图保持系统默认装饰（窗口圆角阴影），不要裁切干净
+- [ ] 核对六个普通文件，允许额外的空 `js/` 目录项。排除开发诊断、测试代码、个人配置、其他插件、历史归档及版本控制文件。旧包、文件缺失、重复或多余时，校验应当失败。
+- [ ] 核对项目主页和[问题反馈](https://github.com/lc4t/copy2eagle/issues)可公开访问，原投稿标识、许可和联系方式相符。只启用一份插件，旧标识和调试标识不能共用实例锁。
 
-**发布截图隐私门禁**：
-- 使用新建的演示文件夹，例如 `演示素材`，不得出现个人同步目录或真实项目名
-- 标签改为通用值，例如 `clipboard-demo`，不得出现主机名、用户名或设备名
-- Eagle 中仅展示可公开的示例图片，不得出现私人截图、文档或历史缩略图
-- 截图前检查文件名、路径、annotation、时间、桌面背景和其他窗口
-- 原始截图若含个人信息，只允许当场验收；不得留存、裁切、打码后复用或上传
+## 2. 构建和实装流程
 
-## 2. Plugin ID
+1. 使用保留实际未提交源码的独立副本。在副本根目录运行 `npm test` 和 `npm run build`。在独立 Eagle 测试库选择目标文件夹，开启监听并复制一张新图，打开目标文件夹确认后再打包。
+2. 在副本运行 `npm run pack`。只把生成的六文件包解到新建的空目录。不要从包含源码、历史安装包、配置及本地证据的仓库根目录导出。
+3. 在隔离配置用「插件 → 开发者选项 → 导入本地项目」选择上一步的目录。按 P，在「开发」标签中右键点击插件，选择「打包插件」。导出到项目之外。
+4. 在仓库根目录运行 `npm run verify:package -- "/实际路径/导出文件.eagleplugin"`。不要省略路径，同名旧包仍在原目录。把输出的字节数和校验值与待上传文件核对。
+5. 在 macOS 和 Windows 的独立配置中分别启动 Eagle，确认没有加载开发副本，再安装同一份导出包。核实本次启动日志、宿主实际加载的目录和版本。比较整包摘要和目录内六个文件，不能只看版本号。完成主要功能和异常路径验证，检查日志并保留脱敏证据。任何运行文件变化后重新执行完整流程。
 
-- [x] Plugin Center 后台明确要求 UUID 格式
-- [x] 新 ID：`06343a32-d63f-4a04-bdcc-a0ca1e6f12aa`（UUID v4）
-- [x] 自动测试锁定 UUID v4 格式与固定 ID
-- [ ] 安装商店候选前卸载旧 ID 插件，避免两个 serviceMode 实例并存
+Windows 自测另用 `npm run build:win -- ../win-plugin` 导出独立的开发目录。参见 [Windows 复测说明](windows-debug.md)。不要将自测目录、说明或压缩包传到插件中心。
 
-## 3. License
+依据见 [Eagle 投稿前准备](https://developer.eagle.cool/plugin-api/zh-cn/distribution/prepare)、[打包插件](https://developer.eagle.cool/plugin-api/zh-cn/distribution/package)、[安装包内容](https://developer.eagle.cool/plugin-api/zh-cn/plugin-review/criteria/package-contents)与[功能审核](https://developer.eagle.cool/plugin-api/zh-cn/plugin-review/criteria/functionality-and-policy)。
 
-- [x] 使用 MIT License
-- [x] `package.json` metadata 已同步为 `MIT`
-- [x] 审核包根目录包含 `LICENSE`
+## 3. 功能与异常情况
 
-## 4. CHANGELOG / Release Notes
+### 共用流程
 
-- [x] `docs/CHANGELOG.md` 已记录 v1.0.0–v1.5.8
-- [x] Release notes 摘要：
+- [ ] 在空目录复现测试和构建。验证双平台入口、单平台调试构建、未知平台拒绝、停用和退出。Mac 不启动 PowerShell，Windows 不调用 Mac 系统选区。比对导出包、重建目录与两端实装的六个文件。
+- [ ] 验证默认关闭、首次选择文件夹和开启顺序。开启前已有图片不入库。关掉面板后复制一张，确认目录、原件、标签、命名、来源备注、通知、最近保存和今日及累计计数。分别在开启和关闭状态下冷启动。切库后确认自动保存停用。
+- [ ] 升级前如有不同目标，确认前不得监听。确认后，图片、文件和截图只写到所选位置。保留已有图片。再改保存位置，确认旧目录不再写入。
+- [ ] 检查图文混排开关、复制本机文件开关、多选混排、中文和空格路径、文件预览、通知节流、清除后刷新记录再复制。逐个比对文件内容和标题。记录宿主对换行等特殊字符的处理。
+- [ ] 默认跳过重复图片。切换到「再存一份」，30 秒内重复复制应跳过，静置不自动重存，超过 30 秒再复制后如遇 Eagle 提示，选「保留两者」再核对两份原件。测完恢复默认。
+- [ ] 复核检查间隔、空闲状态、最近记录、两种语言、系统权限提示和窗口高度拉伸到 960 时的布局。模拟读取失败，连续三次失败后只保留一条 5 秒重试链。恢复时不重放旧图。
+- [ ] 用独立库检查高版本、版本未知、目标失效、旧回调、双实例、切库和退出。校验失败时禁止写入。让导入回执延迟超过 10 秒，核对等待提示、提交次数、回执和临时文件清理。禁止重发未确认的写入。
+- [ ] 负载测试分系统记录。每端模拟 100 轮，每轮 3 次索引，每次 1,658 项。核对回填不读原图、写入并发不超过 1、过期回调无效、助手正常退出，结束后不残留定时器和临时图片。真实多设备同步、空闲和大图下的长期占用另测。不得在私人资源库注入故障。
 
-> v1.5.8 是 macOS-only Plugin Center 发布候选：暂时移除 Windows 正式支持声明，manifest 显式设置 `platform: "mac"`，以保证 macOS 已验证功能先通过审核。Windows 问题后续用独立 test/fix 构建继续排查。
+### macOS
 
-## 5. GitHub Release
+- [ ] 从系统正常启动 Eagle，在 Finder 用 Cmd+C 混选三张图片和一个文本。应只新增三张，再次复制不新增。对照 3000 × 2000 大图、文件名含空格或换行的两张图片，并检查原件的内容和尺寸。
+- [ ] 先选文件夹。关闭自动保存时点「立即截图」，框选只进入剪贴板。开启后，按 Esc 取消不应新增，框选成功只新增一份。记录实际操作顺序，查看原件、来源和目录。若系统拦截，检查 Eagle 录屏权限。
+- [ ] 把系统命令超时和正常的取消分开核对。检查已有内容不会误存，恢复后仍能保存新图。记录从复制到入库的延迟。
 
-- [x] `v1.5.8` tag 已推送
-- [x] [GitHub Release v1.5.8](https://github.com/lc4t/copy2eagle/releases/tag/v1.5.8) 已发布
-- [x] `eagle-clipboard-watcher.eagleplugin` 已上传（164,053 bytes）
-- [x] SHA-256：`8d697ce83227e18f7dfda76b42f0e042ab2bd19f0fb8e5cdc07988b2bdf3d21b`
+### Windows
 
-## 6. Plugin Center 提交
+- [ ] 按[实装说明](windows-debug.md)验证同一导出包。用 Win+Shift+S 验证取消、面板打开和关闭时各三次、静置五分钟后一次、冷启动未打开面板时一次，逐张检查八份原件。
+- [ ] 试用浏览器复制和资源管理器 Ctrl+C。检查暂停、切库和重启，确认只有一个监听助手，失去监听权、停用和退出后不再运行。检查助手不可用时的轮询和临时文件清理。
+- [ ] 分别对照含 PNG 和仅含传统位图的样本，逐像素核验边线、透明度和颜色。旧开发版中有过三像素偏移。保留直接读取方案，不新增传输整张图片的子进程。记录实测偏移和未覆盖环境。
+- [ ] 审查补丁与实际报告。对照两端日志，不以模拟结果代替主机验证。发现故障后先复现、修复、补测试，再复测受影响的环节。原包内容变化后重新走完整流程。
 
-按 Eagle 官方[发布流程](https://developer.eagle.cool/plugin-api/distribution/publish)走：
+## 4. 商店内容与隐私
 
-1. 确认 `manifest.json.id` 为 `06343a32-d63f-4a04-bdcc-a0ca1e6f12aa`
-2. 确认 `manifest.json.platform` 为 `mac`，并在 reviewer notes 中说明 Windows 已暂缓支持
-3. `npm run pack` 完成自动检查并产候选包
-4. 在真实 Eagle 中右键插件执行官方「Pack Plugin」，用官方导出的包做最终上传
-5. 在 [Plugin Center 提交页](https://community-en.eagle.cool/my/plugin/publish)填表：
-   - 名称 / 描述 / 关键词 / 分类 → 用 `docs/plugin-center-submission.md` 已写好的文案
-   - Logo / 封面 / 截图 → 见 §1
-   - License → MIT
-6. 上传 `.eagleplugin`
-7. 等待审核
+- [ ] 使用[中英文提交材料](plugin-center-submission.md)。两种语言各自包含用户价值、首次使用步骤、开关关闭行为、两个系统的选区入口、Finder 与资源管理器多选、PowerShell、同步限制和权限。版本更新单独填写。支持与许可信息完整。
+- [ ] 备好 [512 × 512 图标](../logo.png)、[1800 × 1200 封面](../assets/plugin-center/cover-1800x1200.png)、[英文封面](../assets/plugin-center/cover-en-1800x1200.png)和[中英文各三张 1280 × 800 功能图](../assets/plugin-center/README.md)。封面比例 3:2，超过 1560 × 1040。
+- [ ] 只用演示素材、通用目录和标签。核对所有文字和缩略图，排除主机名、用户名、来源路径、私人同步目录、备注、私人历史、桌面背景及无关窗口。含私人信息的截图不得留存、裁改复用或上传。
+- [ ] 提交前在商店实际表单逐语言复查名称、描述、关键词、分类、许可和审核备注。确认未保留旧版名称式短描述、与对应平台不符的步骤、旧图片或旧更新日志。核对展示尺寸下的可读性，透明背景图标按官方模板留白，缩至 32 × 32 仍清晰。
 
-## 7. 提交后立即做
+## 5. 公开下载与审核
 
-- [x] Plugin Center 的 UUID 格式报错已处理
-- [x] `docs/CHANGELOG.md` 同步 v1.5.8 release 链接
-- [ ] `.agent-doc/progress.md` 标 M7 Done
-
-## 8. 用户验证清单（你最后做）
-
-按 `.agent-doc/progress.md` 内 M3 / M4 / M5 各 Session 的「本地验证清单」依次过：
-
-- [x] Eagle 4.0.0 安装、服务启动、130 项回填、剪贴板 PNG 导入、短窗口去重、测试项清理
-- [x] 按 `P` 可找到中文插件名，面板正常打开且基础使用正常
-- [x] 截图按钮触发后被监听并成功导入 Eagle
-- [x] 面板 `maxHeight: 960` 纵向拉伸真机复验
-- [ ] 非阻塞：路由切换、allow 超过 30 秒、双实例和错误恢复
-- M3 A–H：基础回归、剪贴板监听、skip/allow 去重、截图按钮、切文件夹/改间隔、错误恢复、横幅观察
-- M4 A–G：删后再复制、命名增强、混排开关、多文件复制、回归、节流、错误回归
-- M5 A–D：adaptive polling、重试倒计时、最近导入列表、回归
-
-发现任何 bug → 记录到 `.agent-doc/bugs/`，修复后重新执行本清单。
+- [ ] 公开前按[审核标准](https://developer.eagle.cool/plugin-api/zh-cn/plugin-review/criteria)复核系统命令、代码、依赖、权限与隐私说明。检查 Git 变更及源码归档，排除本地记录、个人配置、会话、验收报告和安装包。
+- [ ] 经授权创建 v1.6.0 标签与 Release，核对提交、[更新说明](CHANGELOG.md)和附件。从公开链接下载并比对字节数和完整摘要。
+- [ ] 两端实装通过且获得投稿授权后，在 [Plugin Center](https://community-en.eagle.cool/my/plugin/publish) 依照[官方流程](https://developer.eagle.cool/plugin-api/zh-cn/distribution/publish)从原记录提交复审。确认上传的是已实装的 Eagle 导出物，保留回执。
+- [ ] 依照[审核结果与重新提交](https://developer.eagle.cool/plugin-api/zh-cn/plugin-review/results)分别记录已提交、初步扫描、人工审核、获准上架。其他分发渠道单独确认。

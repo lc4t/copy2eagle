@@ -1,37 +1,26 @@
-/*
- * plugin.js — Eagle 剪贴板图片留存入口编排器（v1.3.0 重构）
- *
- * 本文件只做：
- *   ① 编排各 lib/* 模块
- *   ② 注册 Eagle 生命周期 hooks
- *   ③ 暴露 window.ClipboardWatcher 接口给 ui.js
- *
- * 业务逻辑都在 lib/ 下，按职责拆分：
- *   constants / utils / state / config / i18n / theme / folders / clipboard /
- *   import / screenshot / notification / poll
- *
- * 重构动机：原单文件 1100 行，config/folders/poll/import/screenshot 全混在一起，
- * 加新功能要在多处穿插改动。拆分后每个模块 ≤200 行，单一职责，新功能可以
- * 锁定具体模块改。行为零变化（同 v1.2.1）。
- */
-
-const { ERROR_CODES } = require('./lib/constants')
-const { state, setRenderer, scheduleRender, rolloverTodayIfNeeded, setRuntimeStatus, setLastError, loadStats } = require('./lib/state')
+/* plugin.js — Eagle 生命周期、监听切换与面板接口。 */
+const os = require('os')
+const platform = require('./lib/platform')
+const { ERROR_CODES, BACKFILL_FRESH_MS } = require('./lib/constants')
+const { state, setRenderer, scheduleRender, rolloverTodayIfNeeded, setRuntimeStatus, setLastError, clearLastError, loadStats } = require('./lib/state')
 const { buildDefaults, loadConfig, saveConfig, getActiveFolderIds, DEFAULT_NAME_TEMPLATE } = require('./lib/config')
 const { detectLocale, setLocale } = require('./lib/i18n')
 const { refreshTheme, isDarkTheme, bindThemeListener } = require('./lib/theme')
-const { refreshFolders, backfillFolder, backfillFolders, resetFolderIndex } = require('./lib/folders')
-const { startPolling, stopPolling, getEffectiveIntervalMs } = require('./lib/poll')
+const { refreshFolders, backfillFolders, pruneFolderIndexes } = require('./lib/folders')
+const { startPolling, stopPolling, getEffectiveIntervalMs, pendingPoll, refreshInputBaseline, showLeaseError, runPoll, onLeaseLoss } = require('./lib/poll')
 const { openItem, buildNameContext } = require('./lib/import')
-const { renderTemplate } = require('./lib/utils')
+const { renderTemplate, trace, errorDetail } = require('./lib/utils')
 const {
   initInstance,
+  acquireLease,
   releaseLease,
   startLeaseMaintenance,
   stopLeaseMaintenance,
   PLUGIN_VERSION,
 } = require('./lib/instance')
-const { triggerScreenshot } = require('./lib/screenshot')
+const { triggerScreenshot, cancelScreenshot } = require('./lib/screenshot')
+
+const { libraryPath, checkLibrary } = require('./lib/library')
 
 let pollingTransitionId = 0
 
@@ -45,111 +34,149 @@ function canResumePolling(transitionId) {
   return (
     transitionId === pollingTransitionId &&
     state.config.enabled &&
+    !state.config.needsFolderConfirmation &&
     state.config.folderId
   )
 }
 
-// ─── 用户操作入口（UI 调用）───
+// 启动、手动刷新和更换文件夹共用一条准备路径。过期操作不得发布索引或启动第二条轮询。
+async function prepareWatcher({ force = true, verify = true } = {}) {
+  const id = beginPollingTransition()
+  const current = () => canResumePolling(id)
+  if (!current()) return false
+  const active = getActiveFolderIds()
+  const lease = startLeaseMaintenance(onLeaseLoss)
+  if (lease.conflict || lease.unavailable) {
+    showLeaseError(lease)
+    startPolling()
+    return false
+  }
+  const previous = pendingPoll()
+  if (previous) await previous
+  if (!current()) return false
+  pruneFolderIndexes(active)
+  try {
+    if (verify) await checkLibrary(active)
+    if (!current()) return false
+    const owner = acquireLease()
+    if (!owner.owned) {
+      showLeaseError(owner)
+      startPolling()
+      return false
+    }
+    state.instanceConflict = null
+    if (force) for (const folderId of active) state.lastBackfillAt.delete(folderId)
+    const ready = await backfillFolders(active, { force, current })
+    if (!current()) return false
+    if (!ready) {
+      setRuntimeStatus('error', ERROR_CODES.BACKFILL_FAILED)
+      return false
+    }
+    clearLastError()
+    setRuntimeStatus(state.needsBaseline ? 'idle' : 'running')
+    await startPolling()
+    trace?.('ready', { running: state.runtimeStatus === 'running', active: !!current() })
+    return current() && state.runtimeStatus === 'running'
+  } catch (err) {
+    if (current()) {
+      eagle.log.error(`[clipboard-watcher] cannot start: ${errorDetail(err)}`)
+      setRuntimeStatus('error', err.watcherCode || ERROR_CODES.LIBRARY_UNAVAILABLE)
+    }
+    return false
+  } finally {
+    if (current()) scheduleRender()
+  }
+}
 
 async function enableWatcher() {
+  trace?.('enable')
+  if (state.config.needsFolderConfirmation) return false
   if (!state.config.folderId) {
-    setLastError(ERROR_CODES.NO_FOLDER_SELECTED)
     setRuntimeStatus('error', ERROR_CODES.NO_FOLDER_SELECTED)
     scheduleRender()
     return false
   }
   saveConfig({ enabled: true })
-  state.pollErrorCount = 0
-  setRuntimeStatus('running')
-  scheduleRender()
+  state.libraryPath = libraryPath()
+  state.needsBaseline = true
+  return prepareWatcher()
+}
 
-  const transitionId = beginPollingTransition()
-  startLeaseMaintenance()
-  await backfillFolders(getActiveFolderIds(state.config), { force: true })
-  if (canResumePolling(transitionId)) startPolling()
-  eagle.log.info('[clipboard-watcher] watcher enabled')
-  return true
+function stopWatcher() {
+  trace?.('stop')
+  const id = beginPollingTransition()
+  cancelScreenshot()
+  const release = () => {
+    if (id !== pollingTransitionId) return
+    stopLeaseMaintenance()
+    releaseLease()
+  }
+  // 退出或停用不能撤销 Eagle 已接收的写入。响应到达后再允许其他实例接管。
+  const inFlight = pendingPoll()
+  if (inFlight) inFlight.then(release)
+  else release()
+  state.lastScreenshotAt = 0
+  state.instanceConflict = null
+  clearLastError()
+  setRuntimeStatus('idle')
 }
 
 function disableWatcher() {
-  saveConfig({ enabled: false })
-  beginPollingTransition()
-  stopLeaseMaintenance()
-  releaseLease()
-  setRuntimeStatus('idle')
-  scheduleRender()
-  eagle.log.info('[clipboard-watcher] watcher disabled')
+  stopWatcher()
+  try {
+    saveConfig({ enabled: false })
+  } catch (err) {
+    // 保存失败时仍尊重本次停用，不能继续读剪贴板。
+    state.config.enabled = false
+    throw err
+  } finally {
+    scheduleRender()
+  }
 }
 
 async function selectFolder(folderId) {
   const next = folderId || null
-  const wasEnabled = state.config.enabled
-  const transitionId = beginPollingTransition()
-  saveConfig({ folderId: next })
-
-  if (!next) {
-    if (wasEnabled) {
-      saveConfig({ enabled: false })
-      stopLeaseMaintenance()
-      releaseLease()
-      setRuntimeStatus('idle')
-    }
-    scheduleRender()
-    return
-  }
+  saveConfig(next ? { folderId: next } : { folderId: null, enabled: false })
+  if (!next) stopWatcher()
   if (state.config.enabled) {
-    setRuntimeStatus('running')
-    scheduleRender()
-    await backfillFolder(next, { force: true })
-    if (canResumePolling(transitionId) && state.config.folderId === next) startPolling()
-  } else {
-    scheduleRender()
+    state.needsBaseline = true
+    return prepareWatcher()
   }
-}
-
-async function updateIntervalMs(intervalMs) {
-  saveConfig({ intervalMs })
-  if (state.config.enabled && state.config.folderId) {
-    if (state.indexingFolderId) return
-    beginPollingTransition()
-    startPolling()
-  }
-}
-
-async function updateRouteFolder(configKey, folderId) {
-  const allowedKeys = new Set(['folderIdScreenshot', 'folderIdClipboard', 'folderIdFiles'])
-  if (!allowedKeys.has(configKey)) throw new Error(`Unsupported route key: ${configKey}`)
-
-  const next = folderId || null
-  saveConfig({ [configKey]: next })
-  if (!state.config.enabled || !state.config.folderId) {
-    scheduleRender()
-    return
-  }
-
-  const transitionId = beginPollingTransition()
-  if (next) await backfillFolder(next, { force: true })
-  if (
-    canResumePolling(transitionId) &&
-    state.config[configKey] === next
-  ) {
-    startPolling()
-  }
+  if (next) clearLastError()
   scheduleRender()
 }
 
+function updateIntervalMs(intervalMs) {
+  // 下一轮直接取最新间隔，不能通过调节滑块绕过暂停或重试倒计时。
+  saveConfig({ intervalMs })
+}
+
+// 确认时重新比对用户看到的位置。持久化成功之前不启动监听，不读取剪贴板。
+async function confirmFolder(folderId) {
+  const config = state.config
+  if (!config.needsFolderConfirmation || !folderId || folderId !== config.folderId ||
+      !state.folderIndex.has(folderId) || !state.libraryPath || state.libraryPath !== libraryPath()) return false
+  const resume = config.resumeOnConfirm
+  saveConfig({ needsFolderConfirmation: false, enabled: resume })
+  if (!resume) {
+    clearLastError()
+    scheduleRender()
+    return true
+  }
+  state.needsBaseline = true
+  return prepareWatcher()
+}
+
 async function refreshFolderIndex() {
-  if (!state.config || !state.config.folderId) return
-  const transitionId = state.config.enabled ? beginPollingTransition() : null
-  await resetFolderIndex()
-  if (transitionId !== null && canResumePolling(transitionId)) startPolling()
+  if (!state.config?.enabled || !state.config.folderId) return
+  state.needsBaseline = true
+  await prepareWatcher()
 }
 
 // ─── Snapshot for UI ───
 
 function getSnapshot() {
   rolloverTodayIfNeeded()
-  const os = require('os')
   const retryRemainingMs = state.retryAt ? Math.max(0, state.retryAt - Date.now()) : 0
   return {
     config: state.config,
@@ -164,14 +191,17 @@ function getSnapshot() {
     theme: state.theme,
     isDark: isDarkTheme(),
     platform: os.platform(),
+    captureSupported: !!platform().startCapture && platform().host === os.platform(),
     defaults: buildDefaults(),
     indexing:
-      state.indexingFolderId && state.indexingFolderId === state.config.folderId
+      state.indexingFolderId
         ? { progress: state.indexingProgress, total: state.indexingTotal }
         : null,
     retryRemainingSec: retryRemainingMs > 0 ? Math.ceil(retryRemainingMs / 1000) : 0,
     adaptiveMode: state.adaptiveMode,
     effectiveIntervalMs: state.config ? getEffectiveIntervalMs() : 0,
+    waiting: state.slowOperations > 0,
+    capturing: state.capturing,
     instanceConflict: state.instanceConflict,
   }
 }
@@ -192,18 +222,40 @@ function previewNameTemplate(template) {
   return renderTemplate(template || DEFAULT_NAME_TEMPLATE, ctx)
 }
 
+// 启停、保存位置和迁移确认各有独立入口，普通偏好不能改写这些字段。
+const preferenceKeys = new Set(['tags', 'notifyOnImport', 'duplicateStrategy',
+  'importMixedContent', 'importMultipleFiles', 'nameTemplate'])
+
 window.ClipboardWatcher = {
   // 用户操作
   enableWatcher,
   disableWatcher,
   selectFolder,
   updateIntervalMs,
-  updateRouteFolder,
-  triggerScreenshot,
+  confirmFolder,
+  triggerScreenshot() {
+    if (state.config.needsFolderConfirmation) return false
+    const id = pollingTransitionId
+    const current = () => canResumePolling(id) && state.runtimeStatus === 'running'
+    return triggerScreenshot(current, async () => {
+      const previous = pendingPoll()
+      if (previous) await previous
+      if (current()) await runPoll()
+    })
+  },
   resetFolderIndex: refreshFolderIndex,
   openItem,
   // 配置
-  saveConfig,
+  saveConfig(patch) {
+    if (Object.keys(patch).some(key => !preferenceKeys.has(key))) throw new Error('Invalid preference')
+    const old = state.config
+    const next = saveConfig(patch)
+    if (old && (old.duplicateStrategy !== next.duplicateStrategy ||
+        old.importMixedContent !== next.importMixedContent || old.importMultipleFiles !== next.importMultipleFiles)) {
+      return refreshInputBaseline()
+    }
+    return next
+  },
   buildDefaults,
   DEFAULT_NAME_TEMPLATE,
   previewNameTemplate,
@@ -214,64 +266,83 @@ window.ClipboardWatcher = {
 }
 
 // ─── Eagle 生命周期 ───
-
-eagle.onPluginCreate(async () => {
+eagle.onPluginCreate(async plugin => {
+  platform().traceCreation?.(plugin)
   eagle.log.info(`[clipboard-watcher] onPluginCreate (v${PLUGIN_VERSION})`)
-
-  // i18n 优先（影响后续报错文案）
   setLocale(detectLocale())
-
-  // UI render 桥接：ui.js 加载后会写 window.ClipboardWatcherUI.render
-  setRenderer(() => {
-    if (window.ClipboardWatcherUI && typeof window.ClipboardWatcherUI.render === 'function') {
-      window.ClipboardWatcherUI.render()
-    }
-  })
-
+  setRenderer(() => window.ClipboardWatcherUI?.render())
   rolloverTodayIfNeeded()
   loadConfig()
   loadStats()
-  initInstance() // v1.5.3 / M17：生成 instanceId，准备单 owner lease
+  initInstance()
+  state.needsBaseline = state.config.enabled
+  state.libraryPath = libraryPath()
+  const id = pollingTransitionId
   await refreshTheme()
   await refreshFolders()
-
+  if (id !== pollingTransitionId) return
   if (state.config.enabled && state.config.folderId) {
-    setRuntimeStatus('running')
-    scheduleRender()
-    const transitionId = beginPollingTransition()
-    startLeaseMaintenance()
-    await backfillFolders(getActiveFolderIds(state.config))
-    if (canResumePolling(transitionId)) startPolling()
-  } else if (state.config.enabled && !state.config.folderId) {
-    saveConfig({ enabled: false })
-    setRuntimeStatus('idle')
-    scheduleRender()
+    await prepareWatcher()
   } else {
+    if (state.config.enabled) saveConfig({ enabled: false })
     setRuntimeStatus('idle')
     scheduleRender()
   }
 })
 
+async function onLibraryChanged(value) {
+  if (!state.config) return
+  const next = libraryPath(value) || libraryPath()
+  // Build 5 在首次加载完成时也发送 library-changed，此时创建回调可能已先运行。
+  if (next && state.libraryPath === next) return
+  if (!state.libraryPath && next) {
+    state.libraryPath = next
+    const id = beginPollingTransition()
+    await refreshFolders()
+    if (canResumePolling(id)) await prepareWatcher()
+    else scheduleRender()
+    return
+  }
+  stopWatcher()
+  state.libraryPath = next
+  state.lastClipboardHash = state.observedHash = state.observedChange = state.lastFileBatchKey = null
+  state.lastClipboardFolderId = null
+  state.lastScreenshotAt = state.lastClipboardAt = 0
+  state.recentImports = []
+  state.lastImport = null
+  state.folders = []
+  state.folderIndex.clear()
+  pruneFolderIndexes([])
+  try {
+    if (state.config.enabled) saveConfig({ enabled: false })
+    setLastError(ERROR_CODES.LIBRARY_CHANGED)
+  } catch {
+    state.config.enabled = false
+  }
+  scheduleRender()
+  await refreshFolders()
+  scheduleRender()
+}
+
+platform().bindDiagnostics?.()
+
 eagle.onPluginShow(async () => {
-  eagle.log.info('[clipboard-watcher] onPluginShow')
+  trace?.('show')
+  setLocale(detectLocale())
+  if (!state.config) return
+  if (state.libraryPath !== libraryPath()) return onLibraryChanged()
   rolloverTodayIfNeeded()
+  const id = pollingTransitionId
   await refreshTheme()
   await refreshFolders()
   scheduleRender()
-  if (state.config && state.config.folderId) {
-    const shouldResume = state.config.enabled
-    const transitionId = shouldResume ? beginPollingTransition() : null
-    await backfillFolders(getActiveFolderIds(state.config))
-    if (transitionId !== null && canResumePolling(transitionId)) startPolling()
-  }
+  if (!canResumePolling(id) || state.runtimeStatus !== 'running' ||
+      state.indexingFolderId || pendingPoll() || state.retryAt) return
+  const due = getActiveFolderIds().filter(folderId =>
+    Date.now() - (state.lastBackfillAt.get(folderId) || 0) >= BACKFILL_FRESH_MS)
+  if (due.length) await prepareWatcher({ force: false, verify: false })
 })
 
 bindThemeListener(() => scheduleRender())
-
-if (typeof eagle.onPluginBeforeExit === 'function') {
-  eagle.onPluginBeforeExit(() => {
-    beginPollingTransition()
-    stopLeaseMaintenance()
-    releaseLease()
-  })
-}
+if (typeof eagle.onLibraryChanged === 'function') eagle.onLibraryChanged(onLibraryChanged)
+if (typeof eagle.onPluginBeforeExit === 'function') eagle.onPluginBeforeExit(stopWatcher)

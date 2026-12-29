@@ -1,21 +1,19 @@
 /*
- * lib/clipboard.js — 剪贴板探测 + macOS/Windows 文件路径读取
+ * lib/clipboard.js — 剪贴板探测 + 按平台读取文件路径
  *
- * Eagle 只暴露 has(format) + readImage()，无 availableFormats / changeCount（K13）。
+ * Eagle 提供 has(format) 和 readImage()，未公开通用 availableFormats / changeCount（K13）。
  * 这里实现 has() 多 format 候选探测 + shell-out 读取文件 URL 列表（K14）。
  */
 
 const os = require('os')
 const path = require('path')
 const { execFile } = require('child_process')
+const platform = require('./platform')
 
 const {
   IMAGE_FORMAT_CANDIDATES,
-  FILE_URL_FORMAT_CANDIDATES,
   TEXT_FORMAT_CANDIDATES,
   IMAGE_FILE_EXTS,
-  MULTI_FILE_MAX,
-  SHELL_TIMEOUT_MS,
 } = require('./constants')
 
 /**
@@ -26,14 +24,16 @@ function probeImageFormat() {
   if (!eagle.clipboard || typeof eagle.clipboard.has !== 'function') {
     return { available: false, format: null }
   }
+  let available = false
   for (const fmt of IMAGE_FORMAT_CANDIDATES) {
     try {
       if (eagle.clipboard.has(fmt)) return { available: true, format: fmt }
+      available = true
     } catch {
       // 不识别的 format 字符串 has() 可能抛错，忽略继续
     }
   }
-  return { available: true, format: null }
+  return { available, format: null }
 }
 
 function probeAnyFormat(candidates) {
@@ -46,82 +46,22 @@ function probeAnyFormat(candidates) {
   return false
 }
 
-function parsePathList(stdout) {
-  if (typeof stdout !== 'string') return []
-  return stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, MULTI_FILE_MAX)
+// 只有注入模拟执行器的测试才允许指定另一系统。分发版仅初始化本机适配器。
+function readFileBatch(options = {}) {
+  const host = os.platform()
+  const name = options.platform || host
+  if (name !== host && !options.execFile) return Promise.resolve({ paths: [] })
+  const adapter = platform(name)
+  if (name !== adapter.host || !adapter.readFileBatch) return Promise.resolve({ paths: [] })
+  return adapter.readFileBatch(options.execFile || execFile)
 }
 
-/**
- * 读取剪贴板里的文件路径列表。
- * macOS 使用 osascript，Windows 使用系统自带 PowerShell。
- */
-function readClipboardFilePaths(options = {}) {
-  return new Promise((resolve) => {
-    const platform = options.platform || os.platform()
-    const runFile = options.execFile || execFile
+async function readClipboardFilePaths(options) {
+  return (await readFileBatch(options)).paths
+}
 
-    if (platform === 'win32') {
-      const script =
-        "$ErrorActionPreference='SilentlyContinue';" +
-        " Get-Clipboard -Format FileDropList |" +
-        ' ForEach-Object { $_.FullName }'
-      runFile(
-        'powershell',
-        ['-NoProfile', '-NonInteractive', '-Command', script],
-        { timeout: SHELL_TIMEOUT_MS },
-        (err, stdout) => {
-          if (err) {
-            eagle.log.warn(`[clipboard-watcher] powershell failed: ${err.message}`)
-            resolve([])
-            return
-          }
-          resolve(parsePathList(stdout))
-        }
-      )
-      return
-    }
-
-    if (platform !== 'darwin') {
-      resolve([])
-      return
-    }
-
-    const script =
-      'try\n' +
-      '  set theItems to the clipboard as «class furl»\n' +
-      'on error\n' +
-      '  return ""\n' +
-      'end try\n' +
-      'set thePaths to {}\n' +
-      'try\n' +
-      '  repeat with f in theItems\n' +
-      '    set end of thePaths to POSIX path of f\n' +
-      '  end repeat\n' +
-      'on error\n' +
-      '  try\n' +
-      '    set end of thePaths to POSIX path of theItems\n' +
-      '  end try\n' +
-      'end try\n' +
-      'set AppleScript\'s text item delimiters to linefeed\n' +
-      'return thePaths as text'
-    runFile(
-      'osascript',
-      ['-e', script],
-      { timeout: SHELL_TIMEOUT_MS },
-      (err, stdout) => {
-        if (err) {
-          eagle.log.warn(`[clipboard-watcher] osascript failed: ${err.message}`)
-          resolve([])
-          return
-        }
-        resolve(parsePathList(stdout))
-      }
-    )
-  })
+function readChangeCount() {
+  return platform().readChangeCount?.() ?? Promise.resolve(null)
 }
 
 function isImagePath(p) {
@@ -133,10 +73,10 @@ module.exports = {
   probeImageFormat,
   probeAnyFormat,
   readClipboardFilePaths,
-  parsePathList,
+  readFileBatch,
+  readChangeCount,
   isImagePath,
   // 重新导出常量便于其他模块少 import 一次
   IMAGE_FORMAT_CANDIDATES,
-  FILE_URL_FORMAT_CANDIDATES,
   TEXT_FORMAT_CANDIDATES,
 }

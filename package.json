@@ -1,7 +1,7 @@
 {
   "name": "eagle-clipboard-watcher",
-  "version": "1.5.8",
-  "description": "Eagle plugin that auto-imports clipboard images and screenshots into chosen folders on macOS.",
+  "version": "1.6.0",
+  "description": "Eagle plugin that auto-imports clipboard images and screenshots into a chosen folder on macOS and Windows.",
   "private": true,
   "author": "lc4t <lc4t0.0@gmail.com>",
   "license": "MIT",
@@ -26,10 +26,13 @@
     "node": ">=18"
   },
   "scripts": {
+    "diagnose": "node scripts/diagnose.js",
     "build": "node build/bundle.js",
-    "test": "node tests/run.js",
-    "pack": "npm test && npm run build && rm -f eagle-clipboard-watcher.eagleplugin && zip eagle-clipboard-watcher.zip manifest.json index.html logo.png js/bundle.js README.md LICENSE -x '*.DS_Store' && mv eagle-clipboard-watcher.zip eagle-clipboard-watcher.eagleplugin",
-    "clean": "rm -f eagle-clipboard-watcher.eagleplugin eagle-clipboard-watcher.zip js/bundle.js"
+    "build:win": "node scripts/stage-windows.js",
+    "test": "node tests/run.js && node --test tests/stability.js tests/store.js tests/bundle.js",
+    "pack": "npm test && npm run build && node build/pack.js",
+    "verify:package": "npm run build && node build/verify-package.js",
+    "clean": "rm -f \"eagle-clipboard-watcher-$npm_package_version-all-local.eagleplugin\" js/bundle.js"
   },
   "dependencies": {},
   "devDependencies": {}

@@ -1,106 +1,64 @@
-# Windows Debug Workflow
+# Windows 实装验收与开发排查
 
-> Windows support is paused for the Plugin Center release. Use this workflow for test/fix builds only.
+macOS 和 Windows 使用同一份 `platform: all` 的正式安装包。Windows 验收以 Eagle 实际加载的版本和原件为准。下文的开发项目只用于故障定位。
 
-## Goal
+## 先验证正式包
 
-Debug Eagle Clipboard Watcher on a real Windows machine without consuming official patch versions for each attempt.
+1. 从[复审清单](release-checklist.md)核对原包名、长度、SHA-256、ID 和脚本摘要。只在 Windows 本地独立副本工作。交接目录如有校验脚本，按交接清单分别核对输入、解压源码、重新构建的文件和实装目录。
+2. 先正常退出日常 Eagle，确认临时用户配置和插件目录与日常目录分离。启动独立空库，创建「设计参考」。通过已确认的测试实例安装 Eagle 导出包。不可同时加载开发项目或旧包。无法确认隔离时先停止实装。
+3. 用本次启动日志核对真实加载目录和单实例，再核对目录中的六个文件。确认默认关闭、选择文件夹、启动时跳过原图、后台监听、去重、暂停和重新开启。核对中英文面板、设置和单一位置。旧目标不一致时先确认。
+4. 实测 Win+Shift+S 取消和八次不同内容的选区，面板显示与关闭各三次，静置五分钟后一次，重启未打开面板时一次。每次核实目标目录、计数、原件和延迟。再核对浏览器复制、资源管理器文件开关、中文和空格路径、多选与混选。对比含 PNG 与仅有传统位图的样本。无法执行的步骤标明未验证。
+5. 检查启停、切库、单实例、慢回执与临时文件。关闭自动保存并退出，确认测试助手没有残留。不要改变系统策略。只回传脱敏记录与必要的源码补丁。修复后需重新导出并在两端复测。
 
-Official macOS releases use semantic versions such as `v1.5.8`.
-Windows experiments use prerelease/tag names such as:
+## 以下只用于开发排查
 
-- `win-debug-clipboard-event-a`
-- `win-fix-20260705-a`
-- `win-test-readimage-heartbeat-a`
+开发副本名称为「剪贴板图片留存（Win 自测）」，标识为 `c1bd3fba-36fb-4b12-a9ff-f147b3772a80`。
 
-Only bump `manifest.version` after a Windows fix is confirmed and ready for a real release.
+### 建立基线
 
-## One-Time Setup On Windows
+1. 从实际工作区复制项目文件，包括未跟踪的源码、测试、构建脚本和文档。排除 Git 元数据、个人配置、历史证据和旧包。不要用远端替代有未提交改动的快照。
+2. 选择普通本地目录，以 SHA-256 比对文件，保留一份未经修改的本机副本作基线。映射输入只读，只在约定的回传目录写入结果。
+3. 用 Windows PowerShell 或 PowerShell 7 调用 Node.js 18 以上版本和 npm。项目不需要安装第三方依赖。
 
-1. Install Eagle for Windows and sign in to the same Eagle account/library you want to test.
-2. Install Git for Windows.
-3. Install Node.js LTS.
-4. Install Codex from the official Codex page:
-   - https://chatgpt.com/codex/
-5. Clone the repo:
+### 构建隔离目录
 
-```powershell
-git clone https://github.com/lc4t/copy2eagle.git
-cd copy2eagle
-npm install
-npm test
-```
-
-## Load The Plugin From Source
-
-1. Open Eagle.
-2. Open `Plugin` / `Development Plugin`.
-3. Select the cloned `copy2eagle` directory.
-4. Press `P` in Eagle and open `剪贴板图片留存`.
-5. Choose a target folder and enable auto-save.
-
-## Reproduce The Current Windows Bug
-
-1. Keep Eagle running. Do not restart it during the test.
-2. Press `Win + Shift + S`.
-3. Select a region.
-4. Wait 1-5 seconds.
-5. Record whether:
-   - the panel shows any status change,
-   - the target folder receives an item,
-   - restarting Eagle imports the last screenshot,
-   - browser copied images or copied image files behave differently.
-
-## Ask Codex To Debug Locally
-
-Suggested prompt:
-
-```text
-请按 AGENTS.md 执行本次任务。
-
-Windows 真机复现：Eagle 插件「剪贴板图片留存」运行中，Win+Shift+S 截图不会自动导入；重启 Eagle 后会导入最后一次截图。
-
-请不要 bump 正式 patch 版本。请在本地做 win-debug / win-fix 测试改动，优先增加诊断日志或可见状态，找出 Eagle Windows 运行时是否没有轮询、readImage 是否为空、或 addFromPath 是否失败。
-```
-
-## Useful Commands
+在本地源码根目录运行以下命令。首次使用空目录，后续仅更新同一自测标识且只有六个运行时文件的目录。
 
 ```powershell
-npm test
-npm run build
-npm run pack
-git status --short
-git diff -- js/lib/poll.js js/lib/clipboard.js js/plugin.js
+npm.cmd test
+if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+npm.cmd run build:win -- ..\win-plugin
+if ($LASTEXITCODE -ne 0) { throw 'Windows test build failed' }
 ```
 
-## What To Send Back
+脚本在内存中选择 Windows 实现，不读取或改写仓库里的双平台构建产物。自测目录仍只有六个文件，清单只替换 platform、id、name，另有自测专用脚本和使用说明。记录本次输出的 SHA-256，重载后核对实际加载目录。两端脚本摘要应当不同。不要直接编辑生成文件。
 
-Send these back to the main macOS release thread:
+### 在 Eagle 中运行
 
-- exact test build/tag name,
-- Eagle version on Windows,
-- Windows version,
-- whether `Win+Shift+S` imports while Eagle stays running,
-- whether restart imports the last screenshot,
-- whether browser right-click copied images import,
-- any Eagle plugin log lines added by the debug build,
-- the commit diff or branch name if Codex made code changes.
+- 先在本地独立配置新建空库 CW-Test。不得使用个人图库或同步库。确认其他版本都没有启用。
+- 在该库创建 CW-Inbox。按 P 进入开发者选项，使用「导入本地项目」选择 `win-plugin`，打开自测插件，选 CW-Inbox，再开启自动保存。
+- Windows 正式版和自测版都在已开启且持有监听权时运行一个隐藏的系统 Windows PowerShell 进程。它每 60 毫秒检查系统变更序号，仅向插件输出序号和格式标志，停用或管道断开时退出。多文件开关开启后，遇到文件复制才用短命令读取文件列表。该命令明确输出 UTF-8。
+- 序号变化会唤醒原有的单条轮询链。相邻格式更新合并约 180 毫秒，仍由 Eagle 读取位图和执行导入。系统命令启动失败或心跳消失时回到用户设置的轮询间隔，不额外退避到 5 秒。轮询回退无法区分没有中间变化的两次完全相同的复制。
+- 正式版不包含开发诊断。只在需要诊断的自测版隔离 Eagle 进程中设置环境变量 `CW_WIN_TRACE=1`，默认关闭。筛选 `[cw-win]` 事件，核对创建、显示、隐藏、监测启动、变更、租约、读取、去重、提交和回执。诊断不记录位图、剪贴板文本、原图、路径或指纹。不要共享宿主原始日志。
+- 无论哪种方式，系统剪贴板只保存当前内容。短于合并窗口的不同复制、上一笔写入未返回期间的多次覆盖，仍可能只处理最后一次。不得为追赶输入并发重放写入。
 
-## Release Rule
+### 开发副本复测与回传
 
-Do not create official `v1.x.y` releases for Windows experiments.
+1.6.0 只选一个「保存位置」。截图、图片和文件应全部进入该目录。这里使用 Win+Shift+S，面板里没有截图按钮。旧自测配置使用不同目标时，确认前应停用后台助手，确认后只整理所选目录。在「设置」中打开「保存复制的图片文件」后，再测试资源管理器。
 
-Use:
+按面板打开、隐藏两种状态实际框选。静置至空闲后再连续框选。分别测试浏览器右键复制、资源管理器单张与多张、开关两种状态、同图去重、暂停和恢复、开启状态下退出后重启。首次失败先保存时间线。记录系统变化、宿主回执、目标计数和真实文件，不把一次截图的多次格式更新当作多张图。
 
-```text
-win-debug-<topic>-<letter>
-win-fix-<date>-<letter>
-```
+回传系统和宿主版本、构建摘要、动作到入库耗时、异常及未覆盖项。补丁以本机快照为基线，包含新增文件，不放入开发目录、测试库、日志、构建产物或个人配置。调试不发布，不变更商店支持范围。
 
-Promote to an official version only after:
 
-1. `Win+Shift+S` imports while Eagle remains running.
-2. Browser copied images import.
-3. Explorer copied image files either work or are explicitly disabled in UI/docs.
-4. Restarting Eagle does not create confusing delayed imports.
-5. macOS regression tests still pass.
+### 启动故障排查
+
+`serviceMode: true` 只在宿主实际创建插件时生效。先确认本次启动日志中存在自测项目的初始化和创建，再检查运行状态与租约。若开发项目重启后消失，先核实当前用户数据目录、资源库和已加载的插件数量。仅在没有实例时重新导入同一个目录，避免同一 ID 的多个副本同时工作。记录配置是否恢复，不把插件缺席期间的零入库作为去重证据。
+
+实验标记沿用 `win-debug-<topic>-<letter>` 或 `win-fix-<date>-<letter>`。不为单次实验消耗正式版本号。Windows 的真实截图、浏览器复制、文件列表、重启保护与 macOS 回归分别记录。开发副本通过后，仍需验证正式包。
+
+使用独立用户数据目录时，同时确认该进程使用的 Roaming/Eagle 目录。若运行开发项目，保持测试配置的 Plugins 目录为空。不要把同一开发项目再联接到 Plugins，宿主可能从两个路径启动。完整退出并重启后，在本次日志中确认只有一个实例。
+
+### 仅位图的保真限制
+
+个别程序只提供传统位图。旧开发版在一个 Windows Forms 样本上出现过三像素偏移。检查时分别保留源图、系统剪贴板的格式和 Eagle 原件的对照。系统框选和浏览器提供 PNG 的结果不能代表其他程序。需要精确对齐时，请直接导入导出的 PNG 文件。插件不会另起进程传送整张图。

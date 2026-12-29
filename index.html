@@ -1,478 +1,322 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>剪贴板图片留存</title>
   <style>
     :root {
-      --cw-bg: #ffffff;
-      --cw-fg: #1a1a1a;
-      --cw-muted: #6b6b6b;
-      --cw-border: #e6e6e6;
-      --cw-card: #fafafa;
-      --cw-primary: #1677ff;
-      --cw-success: #52c41a;
-      --cw-idle: #d9d9d9;
-      --cw-error: #ff4d4f;
-      --cw-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      color-scheme: light;
+      --bg: #f4f5f7;
+      --surface: #fff;
+      --field: #f5f6f8;
+      --hover: #00000009;
+      --line: #141b2d19;
+      --fg: #181b21;
+      --muted: #646975;
+      --blue: #0066ce;
+      --accent: #076be0;
+      --on: #24844b;
+      --warning: #92500c;
+      --warning-bg: #fff3dc;
+      --track: #c2c5cc;
+      --inset: 18px;
     }
     [data-theme="dark"] {
-      --cw-bg: #1f1f1f;
-      --cw-fg: #f1f1f1;
-      --cw-muted: #9a9a9a;
-      --cw-border: #2e2e2e;
-      --cw-card: #262626;
-      --cw-primary: #4096ff;
-      --cw-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+      color-scheme: dark;
+      --bg: #202124;
+      --surface: #2c2d30;
+      --field: #202124;
+      --hover: #ffffff0e;
+      --line: #ffffff1a;
+      --fg: #f5f5f7;
+      --muted: #b1b4bc;
+      --blue: #72b6ff;
+      --accent: #0871dc;
+      --on: #57d38b;
+      --warning: #ffd189;
+      --warning-bg: #45341f;
+      --track: #62646b;
     }
-    * { box-sizing: border-box; }
-    html, body {
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
       margin: 0;
-      padding: 0;
-      background: var(--cw-bg);
-      color: var(--cw-fg);
-      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       -webkit-font-smoothing: antialiased;
-    }
-    .cw-app {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding: 14px 16px 18px;
-    }
-    .cw-header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-    }
-    .cw-header h1 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-    }
-    .cw-header .cw-version {
-      font-size: 11px;
-      color: var(--cw-muted);
-    }
-    .cw-status {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      background: var(--cw-card);
-      border: 1px solid var(--cw-border);
-      border-radius: 8px;
-    }
-    .cw-status-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .cw-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--cw-idle);
-      box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.03);
-    }
-    .cw-dot[data-status="running"]  { background: var(--cw-success); }
-    .cw-dot[data-status="idle"]     { background: var(--cw-idle); }
-    .cw-dot[data-status="error"]    { background: var(--cw-error); }
-    .cw-status-text { font-weight: 500; }
-    .cw-status-count {
-      font-size: 12px;
-      color: var(--cw-muted);
-    }
-    .cw-field {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .cw-field label {
-      font-size: 12px;
-      color: var(--cw-muted);
-    }
-    select, input[type="text"], input[type="number"] {
-      width: 100%;
-      padding: 8px 10px;
-      background: var(--cw-bg);
-      color: var(--cw-fg);
-      border: 1px solid var(--cw-border);
-      border-radius: 6px;
-      font-size: 13px;
-      font-family: inherit;
-    }
-    select:focus, input:focus {
-      outline: none;
-      border-color: var(--cw-primary);
-    }
-    .cw-toggle-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      background: var(--cw-card);
-      border: 1px solid var(--cw-border);
-      border-radius: 8px;
-    }
-    .cw-toggle-row .cw-toggle-label {
-      font-weight: 500;
-    }
-    .cw-switch {
-      position: relative;
-      width: 38px;
-      height: 22px;
-      flex: 0 0 38px;
-    }
-    .cw-switch input { display: none; }
-    .cw-switch .cw-slider {
-      position: absolute;
-      inset: 0;
-      background: var(--cw-idle);
-      border-radius: 22px;
-      cursor: pointer;
-      transition: background 0.2s ease;
-    }
-    .cw-switch .cw-slider::before {
-      content: "";
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 18px;
-      height: 18px;
-      background: #ffffff;
-      border-radius: 50%;
-      transition: transform 0.2s ease;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-    }
-    .cw-switch input:checked + .cw-slider { background: var(--cw-primary); }
-    .cw-switch input:checked + .cw-slider::before { transform: translateX(16px); }
-    .cw-switch input:disabled + .cw-slider { cursor: not-allowed; opacity: 0.5; }
-    .cw-recent-empty {
-      color: var(--cw-muted);
-      font-size: 12px;
-      padding: 12px;
-      text-align: center;
-      border: 1px dashed var(--cw-border);
-      border-radius: 6px;
-    }
-    .cw-recent-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      max-height: 156px;
-      overflow-y: auto;
-    }
-    .cw-recent-card {
-      padding: 8px 10px;
-      background: var(--cw-card);
-      border: 1px solid var(--cw-border);
-      border-radius: 6px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .cw-recent-card-clickable {
-      cursor: pointer;
-      transition: border-color 0.15s ease, background 0.15s ease;
-    }
-    .cw-recent-card-clickable:hover {
-      border-color: var(--cw-primary);
-      background: var(--cw-bg);
-    }
-    .cw-recent-title {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--cw-fg);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .cw-recent-meta {
-      font-size: 11px;
-      color: var(--cw-muted);
-    }
-    .cw-advanced summary {
-      cursor: pointer;
-      font-size: 12px;
-      color: var(--cw-muted);
-      padding: 4px 0;
       user-select: none;
     }
-    .cw-advanced summary::-webkit-details-marker { display: none; }
-    .cw-advanced summary::before {
-      content: "▶ ";
-      display: inline-block;
-      transition: transform 0.15s ease;
+    h1, h2, p { margin: 0 }
+    h1 { font-size: 16px; font-weight: 600; letter-spacing: -.2px }
+    h2 { font-size: 13px; font-weight: 600 }
+    button, select, input { color: inherit; font: inherit; margin: 0; accent-color: var(--accent) }
+    button, select, summary, input[type="checkbox"], input[type="range"], .segments label { cursor: pointer }
+    button { border: 0; background: none; padding: 0 }
+    button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default }
+    button:active:not(:disabled) { filter: brightness(.9) }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+    .icon {
+      display: block; flex: none; width: 18px; height: 18px;
+      fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
     }
-    .cw-advanced[open] summary::before {
-      transform: rotate(90deg);
+    .flex, .row, .action, .tool { display: flex; align-items: center; gap: 9px }
+    .between { justify-content: space-between }
+    .muted, .hint, .status, time { font-size: 12px; color: var(--muted) }
+    .hint { line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; white-space: pre-line }
+    .bar { flex: none; min-height: 72px; padding: 15px var(--inset); gap: 10px }
+    .logo { width: 42px; height: 42px; margin-left: -4px }
+    .brand { flex: 1; min-width: 0 }
+    .status { display: flex; align-items: center; gap: 6px; margin-top: 2px }
+    #cw-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--track); flex: none }
+    #cw-status-dot[data-status="running"] { background: var(--on) }
+    #cw-status-dot:is([data-status="waiting"], [data-status="error"]) { background: #e99a27 }
+    .tool { padding: 6px 8px; gap: 5px; border-radius: 7px; min-height: 32px }
+    .tool:hover, .item:hover, .folder:hover, .toggle:hover { background: var(--hover) }
+    #cw-settings { margin-right: -6px }
+    .nav { padding: 10px var(--inset); min-height: 54px; border-bottom: 1px solid var(--line) }
+    .nav h2 { margin: 0 auto; font-size: 15px }
+    .nav .tool { margin-left: -8px; color: var(--blue); min-width: 62px; gap: 2px }
+    .nav .muted { min-width: 54px; text-align: right; font-variant-numeric: tabular-nums }
+    #cw-error-banner { background: var(--warning-bg); color: var(--warning); white-space: pre-line; overflow-wrap: anywhere; padding: 10px var(--inset); margin-bottom: 10px; font-size: 12px }
+    main { min-height: 0; flex: 1; overflow-y: auto; padding: 0 var(--inset) 14px; scrollbar-width: thin }
+    #cw-home { display: flex; flex-direction: column }
+    #cw-home > * { flex-shrink: 0 }
+    .group { background: var(--surface); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line) }
+    .row { position: relative; min-height: 48px; padding: 10px 13px; gap: 10px }
+    .group > :first-child { border-top-left-radius: inherit; border-top-right-radius: inherit }
+    .group > :last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit }
+    .group > * + * { border-top: 1px solid var(--line) }
+    .row > .icon { color: var(--muted) }
+    .folder { cursor: pointer }
+    .folder > .icon:first-child { color: var(--blue) }
+    #cw-folder-label { white-space: nowrap }
+    .destination { direction: rtl; flex: 1; min-width: 0; text-align: right; font-weight: 500 }
+    .truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    .folder .chevron { width: 14px; stroke-width: 2.1; margin-left: -6px }
+    #cw-folder { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+    .folder:focus-within { outline: 2px solid var(--blue); outline-offset: -2px }
+    .toggle { cursor: pointer }
+    .toggle input {
+      appearance: none; flex: none; width: 34px; height: 21px; padding: 2px; margin-left: auto;
+      background: var(--track); border-radius: 12px; transition: background-color .15s;
     }
-    .cw-advanced-body {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding-top: 10px;
+    .toggle input::after {
+      content: ""; display: block; width: 17px; height: 17px; background: #fff; border-radius: 50%;
+      box-shadow: 0 1px 3px #0003; transition: transform .15s ease;
     }
-    .cw-row {
-      display: flex;
-      gap: 8px;
-      align-items: center;
+    .toggle input:checked { background: var(--accent) }
+    .toggle input:checked::after { transform: translateX(13px) }
+    .action {
+      justify-content: center; width: 100%; min-height: 38px; border-radius: 9px; margin-top: 14px;
+      font-weight: 550; font-size: 14px; color: white; background: var(--accent); transition: filter .15s;
     }
-    .cw-row > input[type="text"] { flex: 1; }
-    .cw-button {
-      padding: 7px 12px;
-      background: var(--cw-bg);
-      color: var(--cw-fg);
-      border: 1px solid var(--cw-border);
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 12px;
+    .action:hover:not(:disabled) { filter: brightness(1.06) }
+    .action:active:not(:disabled) { filter: brightness(.9) }
+    .action:disabled { color: var(--muted); background: var(--hover); opacity: 1 }
+    .action .icon { width: 19px; height: 19px }
+    #cw-screenshot-hint { margin: 7px 0 0; text-align: center }
+    #cw-confirm-hint { margin-top: 12px; color: var(--fg) }
+    #cw-confirm-folder { margin-top: 5px; font-weight: 600; overflow-wrap: anywhere }
+    .recent-heading { margin: 21px 1px 9px; font-variant-numeric: tabular-nums }
+    #cw-empty { flex: 1 0 106px; display: grid; justify-items: center; align-content: center; gap: 9px; padding: 4px 0 20px }
+    #cw-empty .icon { width: 48px; height: 42px; color: var(--muted); opacity: .7; stroke-width: 1.45 }
+    .item { align-items: center; display: flex; text-align: left; gap: 10px; padding: 6px 11px; width: 100% }
+    .item .icon { color: var(--blue); width: 20px; height: 20px }
+    .item .details { flex: 1; min-width: 0 }
+    .item .details span { display: block }
+    .item .name { font-size: 13px; line-height: 18px; font-weight: 500 }
+    .item .muted, time { font-size: 11.5px; line-height: 15px }
+    .item time { flex: none; font-variant-numeric: tabular-nums }
+    #cw-preferences h2 { margin: 17px 2px 7px }
+    .stack { padding: 12px 13px }
+    .stack > * + * { margin-top: 7px }
+    .stack .flex { min-height: 20px }
+    .prefs .row { min-height: 42px }
+    .prefs .row .hint { display: block; margin-top: 3px }
+    .link { color: var(--blue); font-size: 12px; line-height: 1.6; border-radius: 3px }
+    .link:hover:not(:disabled) { text-decoration: underline }
+    .segments { background: var(--hover); padding: 2px; border-radius: 8px; display: flex }
+    .segments label { flex: 1; position: relative; text-align: center; font-size: 12px }
+    .segments input { position: absolute; opacity: 0; width: 1px; height: 1px }
+    .segments span { display: block; padding: 5px 3px; border-radius: 6px }
+    .segments input:checked + span { background: var(--surface); box-shadow: 0 1px 3px #0002; font-weight: 600 }
+    .segments input:focus-visible + span { outline: 2px solid var(--blue) }
+    input[type="text"] { width: 100%; background: var(--field); border-radius: 6px; border: 1px solid var(--line); padding: 6px 8px }
+    input[type="range"] { width: 100% }
+    input::placeholder { color: var(--muted) }
+    summary { color: var(--blue) }
+    details p, #cw-name-template-preview { user-select: text; overflow-wrap: anywhere }
+    details p { margin: 4px 0 }
+    @media (max-height: 510px) {
+      .bar { min-height: 62px; padding-top: 10px; padding-bottom: 10px }
+      .recent-heading { margin-top: 15px }
     }
-    .cw-button:hover { border-color: var(--cw-primary); }
-    .cw-button-inline {
-      margin-top: 4px;
-      align-self: flex-start;
-    }
-    .cw-button:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-    .cw-primary-button {
-      width: 100%;
-      padding: 10px 12px;
-      background: var(--cw-primary);
-      color: #ffffff;
-      border: 1px solid var(--cw-primary);
-      border-radius: 8px;
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 500;
-      transition: opacity 0.15s ease, background 0.15s ease;
-    }
-    .cw-primary-button:hover:not(:disabled) { opacity: 0.9; }
-    .cw-primary-button:disabled {
-      background: var(--cw-idle);
-      border-color: var(--cw-idle);
-      color: var(--cw-muted);
-      cursor: not-allowed;
-    }
-    .cw-slider-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .cw-slider-row input[type="range"] {
-      flex: 1;
-    }
-    .cw-slider-row .cw-slider-value {
-      font-size: 12px;
-      color: var(--cw-muted);
-      min-width: 56px;
-      text-align: right;
-    }
-    .cw-radio-group {
-      display: flex;
-      gap: 14px;
-    }
-    .cw-radio-group label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--cw-fg);
-      font-size: 13px;
-    }
-    .cw-checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .cw-routing-block {
-      margin-top: 8px;
-      padding-top: 10px;
-      border-top: 1px dashed var(--cw-border);
-    }
-    .cw-route-sublabel {
-      font-size: 11px;
-      color: var(--cw-muted);
-      margin-top: 6px;
-    }
-    .cw-route-select {
-      margin-top: 2px;
-    }
-    .cw-template-header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-    }
-    .cw-link-button {
-      background: none;
-      border: none;
-      padding: 0;
-      color: var(--cw-primary);
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .cw-link-button:hover { text-decoration: underline; }
-    .cw-template-preview {
-      display: flex;
-      gap: 4px;
-      align-items: baseline;
-      margin-top: 4px;
-    }
-    .cw-template-preview-text {
-      color: var(--cw-fg);
-      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
-      font-size: 11px;
-    }
-    .cw-error-banner {
-      display: none;
-      padding: 8px 10px;
-      background: rgba(255, 77, 79, 0.08);
-      color: var(--cw-error);
-      border: 1px solid rgba(255, 77, 79, 0.3);
-      border-radius: 6px;
-      font-size: 12px;
-    }
-    .cw-error-banner[data-visible="true"] { display: block; }
-    .cw-hint {
-      font-size: 11px;
-      color: var(--cw-muted);
-      margin-top: -2px;
-    }
+    @media (prefers-reduced-motion: reduce) { *,.toggle input::after { transition: none } }
   </style>
 </head>
 <body>
-  <main class="cw-app">
-    <header class="cw-header">
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="icon-clipboard" viewBox="0 0 24 24">
+        <rect x="8" y="2" width="8" height="4" rx="1.6"/>
+        <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M8.5 13.5l2.4 2.4 4.8-5"/>
+      </symbol>
+      <symbol id="icon-screenshot" viewBox="0 0 24 24">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>
+        <circle cx="12" cy="12" r="4"/>
+      </symbol>
+      <symbol id="icon-files" viewBox="0 0 24 24">
+        <path d="M4 6v13a2 2 0 0 0 2 2h12"/>
+        <rect x="7.5" y="3" width="13.5" height="14.5" rx="2"/>
+        <path d="m8 14 3-3 3 2.5 3-4 4 4.5"/><circle cx="12" cy="7.5" r=".8"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="bar flex" id="cw-main-bar">
+    <img class="logo" src="logo.png" alt="" draggable="false">
+    <div class="brand">
       <h1>剪贴板图片留存</h1>
-      <span class="cw-version" id="cw-version">v1.5.8</span>
-    </header>
-
-    <section class="cw-status">
-      <div class="cw-status-left">
-        <span class="cw-dot" id="cw-status-dot" data-status="idle"></span>
-        <span class="cw-status-text" id="cw-status-text">未运行</span>
+      <div class="status" role="status">
+        <span id="cw-status-dot" aria-hidden="true"></span>
+        <span id="cw-status-text"></span>
       </div>
-      <span class="cw-status-count" id="cw-status-count">今日已保存：0 张</span>
-    </section>
+    </div>
+    <button type="button" class="tool" id="cw-settings" aria-controls="cw-preferences">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.4"/>
+        <path d="m10 2-.7 2.5-2 .9-2.3-1.1L2.7 8l1.9 1.9-.1 2.4-2 1.6L4.3 18l2.7-.5 2 1.3.4 2.6 4.2.3.9-2.5 2.1-.9 2.5.9 2.3-3.5-1.7-2 .1-2.4 2-1.5-1.7-4-2.6.3-2-1.3L14.2 2Z"/>
+      </svg>
+      <span data-i18n="settings"></span>
+    </button>
+  </header>
+  <header class="nav flex" id="cw-prefs-bar" hidden>
+    <button type="button" class="tool" id="cw-back" aria-controls="cw-home">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      <span data-i18n="back"></span>
+    </button>
+    <h2 data-i18n="settings"></h2>
+    <span class="muted">v1.6.0</span>
+  </header>
+  <p id="cw-error-banner" role="alert" hidden></p>
 
-    <div class="cw-error-banner" id="cw-error-banner"></div>
-
-    <section class="cw-field">
-      <label for="cw-folder" id="cw-folder-label"></label>
-      <select id="cw-folder">
-        <option value=""></option>
-      </select>
-      <span class="cw-hint" id="cw-folder-hint"></span>
-    </section>
-
-    <section class="cw-toggle-row">
-      <span class="cw-toggle-label" id="cw-toggle-label"></span>
-      <label class="cw-switch">
-        <input type="checkbox" id="cw-enabled" disabled />
-        <span class="cw-slider"></span>
+  <main id="cw-home">
+    <div class="group">
+      <div class="row folder">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 7a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" fill="currentColor" fill-opacity=".13"/>
+          <path d="M2 10h20"/>
+        </svg>
+        <label id="cw-folder-label" for="cw-folder" data-i18n="folder_label"></label>
+        <span class="destination truncate" aria-hidden="true"><bdi id="cw-folder-hint"></bdi></span>
+        <svg class="icon chevron" viewBox="0 0 16 20" aria-hidden="true"><path d="m4 7 4-4 4 4m-8 6 4 4 4-4"/></svg>
+        <select id="cw-folder" aria-labelledby="cw-folder-label" disabled><option value=""></option></select>
+      </div>
+      <label class="row toggle">
+        <svg class="icon" aria-hidden="true"><use href="#icon-clipboard"/></svg>
+        <span id="cw-toggle-label" data-i18n="enable_label"></span>
+        <input type="checkbox" id="cw-enabled" aria-labelledby="cw-toggle-label" role="switch" disabled>
       </label>
+    </div>
+    <section id="cw-confirmation" hidden>
+      <p class="hint" id="cw-confirm-hint" data-i18n="confirm_hint"></p>
+      <p id="cw-confirm-folder"></p>
+      <button type="button" class="action" id="cw-confirm" aria-describedby="cw-confirm-hint cw-confirm-folder" disabled></button>
     </section>
-
-    <section>
-      <button type="button" class="cw-primary-button" id="cw-screenshot" disabled></button>
-      <span class="cw-hint" id="cw-screenshot-hint"></span>
+    <section id="cw-capture">
+      <button type="button" class="action" id="cw-screenshot" aria-describedby="cw-screenshot-hint" disabled>
+        <svg class="icon" aria-hidden="true"><use href="#icon-screenshot"/></svg>
+        <span id="cw-screenshot-label" data-i18n="screenshot_button"></span>
+      </button>
+      <p class="hint" id="cw-screenshot-hint"></p>
     </section>
-
-    <section class="cw-field">
-      <label id="cw-recent-label"></label>
-      <div class="cw-recent-empty" id="cw-recent"></div>
-    </section>
-
-    <details class="cw-advanced" id="cw-advanced">
-      <summary id="cw-advanced-summary"></summary>
-      <div class="cw-advanced-body">
-        <div class="cw-field">
-          <label for="cw-interval" id="cw-interval-label"></label>
-          <div class="cw-slider-row">
-            <input type="range" id="cw-interval" min="0.5" max="5" step="0.5" value="1" />
-            <span class="cw-slider-value" id="cw-interval-value"></span>
-          </div>
-          <span class="cw-hint" id="cw-interval-hint"></span>
-        </div>
-
-        <div class="cw-field">
-          <label for="cw-tags" id="cw-tags-label"></label>
-          <input type="text" id="cw-tags" placeholder="clipboard-watcher" />
-        </div>
-
-        <div class="cw-field">
-          <div class="cw-template-header">
-            <label for="cw-name-template" id="cw-name-template-label"></label>
-            <button type="button" class="cw-link-button" id="cw-name-template-reset"></button>
-          </div>
-          <input type="text" id="cw-name-template" placeholder="" />
-          <span class="cw-hint" id="cw-name-template-hint"></span>
-          <span class="cw-hint cw-template-preview">
-            <span id="cw-name-template-preview-label"></span>
-            <span id="cw-name-template-preview" class="cw-template-preview-text"></span>
-          </span>
-        </div>
-
-        <div class="cw-field">
-          <label id="cw-duplicate-label"></label>
-          <div class="cw-radio-group">
-            <label>
-              <input type="radio" name="cw-duplicate" value="skip" checked />
-              <span id="cw-duplicate-skip-label"></span>
-            </label>
-            <label>
-              <input type="radio" name="cw-duplicate" value="allow" />
-              <span id="cw-duplicate-allow-label"></span>
-            </label>
-          </div>
-          <span class="cw-hint" id="cw-duplicate-hint"></span>
-          <button type="button" class="cw-button cw-button-inline" id="cw-reset-index" disabled></button>
-          <span class="cw-hint" id="cw-reset-index-hint"></span>
-        </div>
-
-        <div class="cw-checkbox-row">
-          <input type="checkbox" id="cw-notify" checked />
-          <label for="cw-notify" id="cw-notify-label"></label>
-        </div>
-
-        <div class="cw-checkbox-row">
-          <input type="checkbox" id="cw-mixed" checked />
-          <label for="cw-mixed" id="cw-mixed-label"></label>
-        </div>
-
-        <div class="cw-checkbox-row">
-          <input type="checkbox" id="cw-multi-file" />
-          <label for="cw-multi-file" id="cw-multi-file-label"></label>
-        </div>
-        <span class="cw-hint" id="cw-multi-file-hint"></span>
-
-        <div class="cw-field cw-routing-block">
-          <label id="cw-routing-section-label"></label>
-          <span class="cw-hint" id="cw-routing-section-hint"></span>
-
-          <label for="cw-route-screenshot" class="cw-route-sublabel" id="cw-route-screenshot-label"></label>
-          <select id="cw-route-screenshot" class="cw-route-select">
-            <option value=""></option>
-          </select>
-
-          <label for="cw-route-clipboard" class="cw-route-sublabel" id="cw-route-clipboard-label"></label>
-          <select id="cw-route-clipboard" class="cw-route-select">
-            <option value=""></option>
-          </select>
-
-          <label for="cw-route-files" class="cw-route-sublabel" id="cw-route-files-label"></label>
-          <select id="cw-route-files" class="cw-route-select">
-            <option value=""></option>
-          </select>
-        </div>
-      </div>
-    </details>
+    <div class="recent-heading flex between">
+      <h2 id="cw-recent-label" data-i18n="recent_label"></h2>
+      <span class="muted" id="cw-status-count"></span>
+    </div>
+    <div id="cw-recent" class="group" aria-labelledby="cw-recent-label" hidden></div>
+    <div id="cw-empty" class="muted">
+      <svg class="icon" viewBox="0 0 48 42" aria-hidden="true">
+        <path d="M8 28 5 10a3 3 0 0 1 2.5-3.5l23-4A3 3 0 0 1 34 5l.6 3"/>
+        <rect x="12" y="11" width="31" height="26" rx="4" fill="var(--surface)"/>
+        <circle cx="21" cy="19" r="2.4"/>
+        <path d="m12 32 8-6a2 2 0 0 1 2.4 0l3.2 2.3 8-8a2 2 0 0 1 3 0l6.4 7"/>
+      </svg>
+      <p id="cw-empty-text"></p>
+    </div>
   </main>
 
-  <!-- 单文件 bundle：bundler 把 js/lib/* + plugin + ui 拼一起，规避 Eagle webview 的 require 限制（issue #2） -->
+  <main class="prefs" id="cw-preferences" hidden>
+    <h2 data-i18n="options"></h2>
+    <div class="group">
+      <label class="row toggle">
+        <span id="cw-notify-label" data-i18n="notify_label"></span>
+        <input type="checkbox" id="cw-notify" aria-labelledby="cw-notify-label" role="switch">
+      </label>
+      <label class="row toggle">
+        <span id="cw-mixed-label" data-i18n="mixed_label"></span>
+        <input type="checkbox" id="cw-mixed" aria-labelledby="cw-mixed-label" role="switch">
+      </label>
+      <label class="row toggle">
+        <span>
+          <span id="cw-multi-file-label" data-i18n="multi_file_label"></span>
+          <span class="hint" id="cw-multi-file-hint" data-i18n="multi_file_hint"></span>
+        </span>
+        <input type="checkbox" id="cw-multi-file" role="switch" aria-labelledby="cw-multi-file-label" aria-describedby="cw-multi-file-hint">
+      </label>
+    </div>
+
+    <h2 id="cw-duplicate-label" data-i18n="duplicate_label"></h2>
+    <div class="group">
+      <div class="stack">
+        <div class="segments" role="radiogroup" aria-labelledby="cw-duplicate-label">
+          <label><input type="radio" name="cw-duplicate" value="skip" aria-labelledby="cw-skip"><span id="cw-skip" data-i18n="duplicate_skip"></span></label>
+          <label><input type="radio" name="cw-duplicate" value="allow" aria-labelledby="cw-allow"><span id="cw-allow" data-i18n="duplicate_allow"></span></label>
+        </div>
+        <p class="hint" id="cw-duplicate-hint"></p>
+      </div>
+      <div class="stack">
+        <button type="button" class="link" id="cw-reset-index" aria-describedby="cw-reset-index-hint" disabled></button>
+        <p class="hint" id="cw-reset-index-hint" data-i18n="reset_index_hint"></p>
+      </div>
+    </div>
+
+    <h2 data-i18n="naming"></h2>
+    <div class="group">
+      <div class="stack">
+        <label id="cw-tags-label" for="cw-tags" data-i18n="tags_label"></label>
+        <input type="text" id="cw-tags" aria-labelledby="cw-tags-label" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="stack">
+        <div class="flex between">
+          <label id="cw-name-template-label" for="cw-name-template" data-i18n="name_template_label"></label>
+          <button type="button" class="link" id="cw-name-template-reset" data-i18n="name_template_reset"></button>
+        </div>
+        <input type="text" id="cw-name-template" aria-labelledby="cw-name-template-label" spellcheck="false" autocomplete="off">
+        <p class="hint"><span data-i18n="name_template_preview_label"></span> <span id="cw-name-template-preview"></span></p>
+        <details class="hint">
+          <summary data-i18n="name_template_help"></summary>
+          <p data-i18n="name_template_hint"></p>
+        </details>
+      </div>
+    </div>
+    <h2 data-i18n="background"></h2>
+    <div class="group">
+      <div class="stack">
+        <div class="flex between">
+          <label id="cw-interval-label" for="cw-interval" data-i18n="interval_label"></label>
+          <output class="muted" for="cw-interval" id="cw-interval-value"></output>
+        </div>
+        <input type="range" id="cw-interval" aria-labelledby="cw-interval-label" min="0.5" max="5" step="0.5" value="1" aria-describedby="cw-interval-hint">
+        <p class="hint" id="cw-interval-hint" data-i18n="interval_hint"></p>
+      </div>
+    </div>
+  </main>
   <script src="js/bundle.js"></script>
 </body>
 </html>

@@ -1,198 +1,118 @@
-# Architecture
+# 剪贴板图片留存 1.6.0 架构
 
-> 模块边界、数据流、关键时序。代码落地后随时更新。
+Eagle 运行后台服务插件，关闭面板仍可监听。新安装默认关闭，先选择保存位置并打开自动保存。Eagle 退出时插件停止。macOS 和 Windows 共用一个插件标识和一份 Eagle 导出包。
 
-## 1. 模块划分（v1.5.3：13 个 lib 模块）
+## 模块与构建
 
-```
-js/
-├── plugin.js          # 入口编排（~150 行）：lifecycle hooks + window.ClipboardWatcher 暴露
-├── ui.js              # DOM 渲染 + 事件分发；不持状态
-└── lib/
-    ├── constants.js   # 全局常量 / 错误码 ERROR_CODES / format 候选 / 文件 ext 白名单
-    ├── utils.js       # 纯函数：pad / nowStamp / tmpFileStamp / sleep / computeHash / getHostname / parseTags
-    ├── state.js       # state 对象 + 受控 mutator（setRuntimeStatus / pushRecentImport / scheduleRender ...）
-    ├── config.js      # schema / buildDefaults / normalizeConfig / loadConfig / saveConfig（localStorage）
-    ├── i18n.js        # messages.zh 表 + t(path, fallback, ...args) + detectLocale / setLocale
-    ├── theme.js       # DARK_THEMES Set + isDarkTheme + refreshTheme + bindThemeListener
-    ├── folders.js     # eagle.folder.getAll → flattenFolders / backfillFolder / resetFolderIndex
-    ├── clipboard.js   # eagle.clipboard.has 多 format 探测 / readClipboardFilePaths（macOS osascript）
-    ├── import.js      # importImage / importFileBatch / buildItemName / buildAnnotation / openItem
-    ├── screenshot.js  # macOS screencapture -ic → 设 state.lastScreenshotAt → 由轮询接力
-    ├── notification.js# maybeNotify / maybeNotifyError + 1.5s 节流
-    ├── instance.js    # v2 单 owner lease + v1.5.2 legacy heartbeat guard
-    └── poll.js        # 轮询状态机：setTimeout 链 + adaptive(idle/normal) + 5s 重试 + retry ticker
-```
+`npm run build` 生成双平台 `js/bundle.js`。开发排查用 `npm run build:win -- ../win-plugin` 输出独立标识的 Windows 版本，不改写正式脚本。两端共用导入、去重、锁与生命周期，只有 Windows 会创建序号监听器，只有 Mac 使用系统选区工具和云盘文件状态检查。
 
-源码保持 CommonJS 模块化；`build/bundle.js` 在打包前生成可读的单文件 `js/bundle.js`，运行时 `index.html` 只加载 bundle，以避开 Eagle webview 的相对 `require()` 限制。
+`index.html` 负责面板结构、样式和加载 `js/bundle.js`。`js/plugin.js` 编排生命周期，向面板提供 `window.ClipboardWatcher` 的配置操作和快照。`js/ui.js` 渲染状态、提示和事件，沿用已有目录列表，保留正在编辑的文本。
 
-### 模块依赖（无循环）
+源码运行时由 `js/lib/platform.js` 选择适配器。正式脚本先用 `os.platform()` 限定 darwin 与 win32，其他系统在注册模块和宿主事件前退出。根据实际系统只初始化一个适配器。Mac 分支不会加载 Windows 的监听代码，Windows 分支不会调用 Apple 系统工具。独立测试构建只包含目标平台。`build/bundle.js` 按依赖顺序注册模块并执行入口，避免 Eagle 内部页面相对路径加载失败。输出不含构建时间。
 
-```
-ui ──→ i18n
-       │
-       ▼
-plugin ──→ state ←── config / theme / folders / clipboard / import / screenshot / notification / instance / poll
-                                    │           │             │            │           │
-                                    └───────────┴─────────────┴────────────┴───────────┘
-                                                       │
-                                                       ▼
-                                                  utils / constants / i18n
-```
-
-所有模块通过 `state.js` 共享状态，避免环依赖。
-
-### 运行时数据流
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│ Eagle Plugin Runtime (Electron + Node.js)                    │
-│                                                              │
-│  ┌─────────────────┐         ┌───────────────────────────┐  │
-│  │   index.html    │ ◀────── │  eagle.app.theme          │  │
-│  │   js/ui.js      │ ◀────── │  eagle.onThemeChanged     │  │
-│  │   (Panel UI)    │                                         │
-│  └────────┬────────┘                                         │
-│           │ snapshot / saveConfig(patch)                     │
-│           ▼                                                  │
-│  ┌─────────────────┐         ┌───────────────────────────┐  │
-│  │   plugin.js     │ ──────▶ │ eagle.item.addFromPath    │  │
-│  │  + lib/*.js     │         │ eagle.folder.getAll       │  │
-│  │                 │ ──────▶ │ localStorage (config)     │  │
-│  │                 │ ──────▶ │ eagle.notification        │  │
-│  │  ┌───────────┐  │         │ eagle.log                 │  │
-│  │  │  poll.js  │  │         └───────────────────────────┘  │
-│  │  └─────┬─────┘  │                                         │
-│  │        │        │         ┌───────────────────────────┐  │
-│  │        │        │ ──────▶ │ eagle.clipboard.has /     │  │
-│  │        │        │         │   .readImage()            │  │
-│  │ ┌──────┴──────┐ │         └───────────────────────────┘  │
-│  │ │ screenshot  │ │         ┌───────────────────────────┐  │
-│  │ │  .js (mac)  │ │ ──────▶ │ child_process.execFile    │  │
-│  │ └──────┬──────┘ │         │   screencapture -ic       │  │
-│  │        │        │         │   osascript               │  │
-│  │ ┌──────┴──────┐ │         │                           │  │
-│  │ │  import.js  │ │         └───────────────────────────┘  │
-│  │ └─────────────┘ │         ┌───────────────────────────┐  │
-│  │                 │ ──────▶ │ os.tmpdir() / fs.writeFile│  │
-│  └─────────────────┘         └───────────────────────────┘  │
-└──────────────────────────────────────────────────────────────┘
-```
-
-## 2. 关键数据流
-
-### 2.1 剪贴板触发的导入
-
-```
-setTimeout 链（intervalMs）
-  → instance.acquireLease()
-  → clipboard.has(format)
-  → clipboard.readImage()
-  → 计算 hash
-  → 去重判定（见 §2.4）
-      ├─ skip 命中 → 短路退出
-      └─ 允许导入
-            → 写 os.tmpdir()/eagle-cw/{ts}.png
-            → eagle.item.addFromPath(tmpPath, { name, folders:[folderId], tags, annotation })
-            → 删除 tmpPath
-            → 写入 hashSetByFolder[folderId]
-            → lastImportAt 更新 / 今日计数 +1
-            → eagle.notification.show（若用户开启）
-            → UI 状态推送（最近导入卡片）
-```
-
-### 2.2 截图按钮触发的导入（v1.1 修订）
-
-```
-用户点击「立即截图」按钮（macOS 限定）
-  → child_process.execFile('screencapture', ['-ic'])
-  → 用户选择截图区域
-  → 系统将结果写入剪贴板（不落盘）
-  → §2.1 按当前轮询间隔捕获 → 走标准导入流程
-```
-
-### 2.4 去重判定（F4 / ADR-009）
-
-```
-state:
-  duplicateStrategy: 'skip' | 'allow'   # 用户配置，默认 skip
-  hashSetByFolder: Map<folderId, Set<hash>>   # 进程内，非持久
-  lastClipboardHash + lastClipboardAt   # 仅用于 allow 模式的 30s 防抖
-
-启动 / 启用 / 切换 folderId / 修改来源路由时：
-  → eagle.item.get({ folders: [folderId] }) 拉取该文件夹现有 item
-  → 逐个读 item 文件路径 → 计算 hash → 加入 hashSetByFolder[folderId]
-  → item 数 > 1000 时 UI 显示「索引中…」
-
-import 前判定：
-  if (strategy === 'skip'):
-      if hashSetByFolder[folderId].has(hash) → 短路退出
-  if (strategy === 'allow'):
-      if lastClipboardHash === hash AND now - lastClipboardAt < 30_000 → 短路退出（防抖）
-      （allow 模式不查 hashSet，允许同图多次入库）
-
-import 成功后：
-  hashSetByFolder[folderId].add(hash)
-  lastClipboardHash / lastClipboardAt 更新
-```
-
-### 2.3 配置读写（v1.1 修订）
-
-```
-启动：localStorage.getItem('clipboardWatcher') → JSON.parse → normalizeConfig
-变更：UI 触发 → saveConfig(patch) → normalizeConfig → localStorage.setItem
-（PRD 原写的 eagle.extraData 在 Eagle 公开 API 中不存在；改用 webview 原生 localStorage，详见 ADR-010）
-```
-
-## 3. 模块职责
-
-| 文件 | 职责 | 不做 |
-|---|---|---|
-| `index.html` | 静态结构、CSS 变量、加载 `js/bundle.js` | 任何业务逻辑 |
-| `js/ui.js` | 渲染、用户交互、与 plugin.js 通信 | 直接调 Eagle 业务 API |
-| `js/plugin.js` | 生命周期、模块编排、向 UI 暴露动作与快照 | DOM 操作、具体导入实现 |
-
-## 4. 关键状态机
-
-### 4.1 监听开关
-
-```
-[DISABLED] ──user toggle on──▶ [ENABLED]
-[ENABLED]  ──user toggle off──▶ [DISABLED]
-[ENABLED]  ──fatal error──▶ [ERROR]
-[ERROR]    ──5s retry success──▶ [ENABLED]
-[ERROR]    ──user toggle off──▶ [DISABLED]
-```
-
-### 4.2 单次导入
-
-```
-detect → dedupe → write-tmp → addFromPath → cleanup
-        │                   │              │
-        └ skip(dup/window)  └ rollback     └ on success: notify+count
-```
-
-## 5. 错误边界
-
-| 来源 | 处理 |
+| 模块 | 职责 |
 |---|---|
-| Eagle API 不可用 | 捕获 → ERROR 状态 → 5s 重试 |
-| 临时文件写入失败 | 跳过本次 → 错误计入 UI |
-| `addFromPath` 抛错 | 删除已写 tmp → 错误计入 UI，不崩溃 |
-| `screencapture` 调用失败 | UI 错误状态 + 提示，不阻塞其他功能 |
-| 配置反序列化失败 | 重置为默认 → 警告日志 + UI 提示 |
-| 启动期回填读取 item 文件失败（部分 item）| 跳过失败 item，记录到日志，不阻塞其他 item 入索引 |
-| 双实例 | v2 lease 只允许一个 owner 导入；非 owner 提示用户清理旧安装 |
+| `macos` 或 `windows` | Mac 的选区、文件状态和剪贴板读数，或 Windows 的序号助手与文件列表 |
+| `windows-diagnostics` | 仅在 Windows 开发构建中注册诊断。正式包使用空接口，不读诊断环境变量 |
+| `constants`、`utils` | 限额、错误码、日期、命名模板和轻量指纹 |
+| `config`、`state` | 本机配置与旧目标迁移、每日和累计统计、请求状态 |
+| `i18n`、`theme` | 中英文界面、Eagle 主题识别 |
+| `instance` | 单实例租约、续期、旧版本心跳兼容 |
+| `files`、`library` | macOS 文件状态、文件头、资源库版本及目标校验 |
+| `folders` | 目录树、元数据索引、按需检查同大小候选 |
+| `clipboard`、`poll` | 剪贴板格式与文件列表、单次读取、调度和退避 |
+| `screenshot` | 系统选区、取消、唤醒轮询 |
+| `import`、`notification` | 临时图片、串行导入、结果确认与通知 |
 
-## 6. 隐私边界
+## 从启动到写入
 
-- 所有逻辑本地完成，**禁止任何网络请求**
-- `localStorage` 只存配置、累计计数与实例 lease，不存图片内容/hash 历史明文
-- `tmpdir/eagle-cw/` 在每次导入完成后立即删除（成功或失败都清）
+```mermaid
+flowchart TD
+    Boot[加载设置与文件夹] --> Migration{旧目标与主目录不同}
+    Migration -->|是| Confirm[暂停并等待用户确认位置]
+    Migration -->|否| Enabled{已启用且有确认的目标}
+    Confirm -->|已确认| Enabled
+    Enabled -->|否| Idle[等待用户启用]
+    Enabled -->|是| Lease{持有实例租约}
+    Lease -->|否| Conflict[提示冲突或等待接管]
+    Conflict --> Lease
+    Lease -->|是| Library{当前库兼容且目标有效}
+    Library -->|否| Pause[暂停并提示处理方式]
+    Library -->|是| Index[按文件夹串行建立元数据索引]
+    Index -->|失败| Pause
+    Index -->|成功| Base[记下当前剪贴板状态]
+    Base --> Poll[等待下一次检查]
+    Poll --> Input{有新图片或文件批次}
+    Input -->|否| Poll
+    Input -->|是| Route[在当前文件夹内去重]
+    Route -->|跳过| Poll
+    Route -->|待保存| Check{确认库版本和目标}
+    Check -->|失败| Pause
+    Check -->|单图| Tmp[创建临时 PNG]
+    Check -->|本机文件| Submit
+    Tmp --> Submit[复核路径和租约后调用 addFromPath]
+    Submit --> Result{宿主响应}
+    Result -->|仍在处理| Wait[保留临时图并显示等待]
+    Wait --> Result
+    Result -->|失败或空标识| Pause
+    Result -->|有效标识且仍为同库| Saved[更新索引、统计和最近保存]
+    Saved --> Poll
+```
 
-## 7. 演进点
+### 设置与升级
 
-- Plugin Center：正式 ID、商店名称、License 和视觉资产
-- Windows 支持：`platform: all`；Electron 负责普通图片剪贴板，PowerShell FileDropList 负责多文件，截图使用 `Win+Shift+S`
-- Windows 残余风险：当前无真机覆盖，需通过首批用户反馈补齐生命周期和 Eagle API 兼容验证
-- OCR 关键词触发标签：依赖 Eagle AI SDK，需重新评估隐私边界
+主面板与设置页使用同一份快照，目录下拉框只有一份。目录列表由 Eagle 更新，显示最近记录时不请求原图。读取 `eagle.app.locale` 决定中英文，读取 `eagle.app.theme` 决定明暗。
+
+配置版本 3 保留旧值到本机 `legacyFolders`。存在不同目标时，`needsFolderConfirmation` 使开关保持关闭，`resumeOnConfirm` 只记录确认后是否需要开启。确认时检查当前资源库路径、所选标识和目录列表，再写入配置并按原有校验流程启动。普通偏好不能改写这些字段。没有配置写入时，磁盘仍保留原数据，重启会再次判断。
+
+### 启停与切库
+
+- 每次启停、切换文件夹或刷新使用新的操作序号。异步返回前检查该序号，过期任务无法重新启动旧计时器或发布旧索引。每次只处理一个轮询。设置变更会等在途导入确认后再准备新目标。
+- `clipboardWatcher.lease.v2` 用本机 `localStorage` 协调同一存储域内的实例。租约有效 12 秒，每 2 秒续期。兼容旧实例的心跳检查每 200 毫秒执行。新实例先声明再复核，轮询及提交前再次确认。失去所有权后须等待接管并重建索引。
+- 独立插件标识或不同配置目录可能看不到同一个租约。只保留一份启用的插件。租约不协调多台设备写入同一同步库。
+- 首次加载和真正切库都可能触发 `onLibraryChanged`。首次收到有效路径时补做初始化。同一路径事件不重启。实际切库时停止监听，清空旧索引和最近记录，保留用户设置供重新选择。切库后返回的旧写入结果不得计入新库。
+- 开关关闭时仍可查询文件夹供界面选择，不建立素材索引，也不读取剪贴板。Mac 用户主动点击「立即截图」仅更新系统剪贴板。Windows 使用系统截图工具。
+
+### 资源库保护
+
+启动和提交时，使用 `eagle.library.path` 识别当前库，通过 `eagle.library.info()` 取库信息。以数值分段比较 `eagle.app.version` 和 `applicationVersion`。忽略尾部的零，不比较插件版本或应用构建号。较新的库、无法识别的版本、失效的目标或不匹配的路径都会暂停写入。
+
+Eagle 4.0.0 Build 5 的 `info()` 同步读取 `metadata.json`。对 `Mobile Documents` 和 `CloudStorage` 路径，先让系统 `stat` 检查该文件是否为本机非空普通文件。拒绝链接、未分配块的文件及带 `SF_DATALESS` 标记的占位文件，内容仍由 Eagle 读取。同库并发检查合并。批量导入最多复用 5 秒检查结果，单图临时写入超过 5 秒要复核。空闲轮询不查询库版本。
+
+文件状态判断有时间差，也无法识别所有同步路径。异步超时无法打断宿主内部同步阻塞。插件不修改、降级或修复库控制文件。跨设备版本和同步问题仍由 Eagle 与云盘管理。
+
+### 去重与读取成本
+
+1. 首次启用、恢复和手动刷新时，串行查询 `eagle.item.get({ folders: [id] })`。只查询已确认的文件夹。已启用时重新显示面板，仅刷新至少 30 秒未更新的索引。每 500 项让出执行线程。
+2. 跳过回收站。PNG 根据大小、宽高及格式重建前 24 字节的轻量指纹。回填不访问原图路径。其他文件按大小保留候选标识。完整处理后整体替换索引。只保留当前目标。
+3. 批量复制且启用跳过重复时，按大小定位候选，再经 `eagle.item.getById` 复核归属。读取原文件或候选前检查状态，单次最多读取 24 字节，检查前后大小、身份和修改时间。不可读时跳过并提示。读取超时停止本批。
+4. `skip` 命中不写临时图、不导入也不通知。`allow` 对连续复制同图保留 30 秒防抖，窗口结束后仍需新复制动作。同图可能触发 Eagle 的重复确认。回执数与最终新增的素材数可能不同。轻量指纹无法区分大小和前 24 字节完全相同的不同内容。
+
+### 剪贴板与截图
+
+- 通过 `eagle.clipboard.has` 判断格式。macOS 优先识别文件 URL，以免导入 Finder 预览图标。默认不处理文件。开启后使用系统 `osascript` 读取 `NSPasteboard.pasteboardItems`，用 JSON 传递含空格或换行的路径。批次键包含变更序号和整个路径列表。每次最多检查 50 个文件。
+- 直接图片使用 `readImage().toPNG()`。启用时已有图片只记录可用的变更序号。允许重复、静置大图等场景按需读取序号，无法安全辨认时避免重放。图文混排按配置过滤。普通间隔为 0.5 至 5 秒，Mac 三轮相同后放慢到至少 5 秒。
+- Windows 优先读取可用位图。取得监听权后启动系统 Windows PowerShell，每 60 毫秒读取剪贴板变更序号，只报告序号与格式标记。心跳超时、初始化失败或收到异常格式时，退回设置的间隔。停止或失去租约后关闭管道并退出。复制文件时另用短命令读取文件列表。Win+Shift+S 产生的图片走普通复制流程。
+- macOS 的「立即截图」调用 `/usr/sbin/screencapture -ic`，最长 120 秒。只允许一个选区任务。确认剪贴板变化后主动唤醒同一轮询，5 秒内首张图按截图命名。缺任一变更序号时保留原基线，避免误导入选区之前的图片。停止监听会取消正在进行的选区。系统快捷键和外部应用截图归入普通复制图片。
+- [F12](prd.md) 规定三种来源共用一个位置。来源仅用于识别图片、命名、备注和最近记录。指定的文件夹失效时提示重新选择。
+
+### 导入与错误边界
+
+| 场景 | 处理 |
+|---|---|
+| 剪贴板读取临时失败 | 连续三次失败后等 5 秒。倒计时只刷新界面，不另建重试链 |
+| 异步元数据查询卡住 | 10 秒提示等待，30 秒放弃结果，过期响应无效 |
+| 临时文件写入失败 | 清理本次部分写入并暂停。独占创建失败时保留同名文件 |
+| 导入等待 | 10 秒提示。未完成前保留文件与租约，禁止并行写入 |
+| 返回失败或标识为空 | 暂停并要求先核对目录。不会自动重交 |
+| 有效结果 | 记录当前库成功项。按本机日期统计，最近列表最多五项 |
+| 通知失败 | 仅记录警告。通知间隔至少 1.5 秒，不影响保存 |
+| 配置不可读或无法写入 | 使用关闭的默认设置或保留原状态并提示。停用即使持久化失败也在当前进程生效 |
+
+单图仅在系统临时目录 `eagle-cw` 下创建独占文件，目录创建权限 0700，文件 0600。文件批量导入直接传源路径。`eagle.item.addFromPath` 的 `folders` 必须传数组。正常返回、拒绝及准备阶段取消时清理本次临时图。进程被强制终止或宿主永不返回时不保证清理。
+
+## 隐私与验证
+
+所有处理在本机完成，禁止外部网络请求。`localStorage` 只保留配置、统计和实例协调记录。图片、文件夹去重集合和最近列表不写入该存储。默认标签及备注会包含主机名，批量导入备注含来源路径。这些字段和素材会随用户配置的资源库同步方式传播。
+
+`npm run diagnose` 仅核对本机已下载的控制文件，不遍历素材。`npm run pack` 生成六文件候选。`npm run verify:package` 将 Eagle 导出的安装包和项目重新构建的文件逐一比较。验收证据、测试夹具和源码均不得打包。发布前按[复审清单](release-checklist.md)实装并核实主流程。

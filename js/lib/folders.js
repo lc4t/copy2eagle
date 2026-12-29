@@ -1,24 +1,20 @@
 /*
- * lib/folders.js — Eagle 文件夹拉取 + 启动期回填（修 #4 / ADR-009）
+ * lib/folders.js — 文件夹列表与按目标隔离的内存索引。回填不打开原图。
  */
-
-const fs = require('fs')
-
-const {
-  BACKFILL_YIELD_EVERY,
-  BACKFILL_FRESH_MS,
-  ERROR_CODES,
-} = require('./constants')
-const { sleep, computeHash } = require('./utils')
-const { state, scheduleRender, setLastError, clearLastError } = require('./state')
+const { BACKFILL_YIELD_EVERY, BACKFILL_FRESH_MS, ERROR_CODES } = require('./constants')
+const { sleep, pngHashFromItem, errorDetail } = require('./utils')
+const { state, scheduleRender, setLastError, clearLastError, readHost } = require('./state')
+const { readFileHash } = require('./files')
+const { problem, assertCurrentLibrary } = require('./library')
 
 let backfillQueue = Promise.resolve()
+let folderRequest = 0
 
 function flattenFolders(folders, parentPath) {
   const list = []
   if (!Array.isArray(folders)) return list
   for (const f of folders) {
-    if (!f || typeof f.id !== 'string') continue
+    if (!f || f.isDeleted || typeof f.id !== 'string') continue
     const label = parentPath ? `${parentPath} / ${f.name}` : f.name
     list.push({ id: f.id, label })
     if (Array.isArray(f.children) && f.children.length) {
@@ -29,13 +25,17 @@ function flattenFolders(folders, parentPath) {
 }
 
 async function refreshFolders() {
+  const request = ++folderRequest
   try {
-    const raw = await eagle.folder.getAll()
+    const raw = await readHost(() => eagle.folder.getAll())
+    if (request !== folderRequest) return
+    if (!Array.isArray(raw)) throw problem(ERROR_CODES.FOLDER_FETCH_FAILED)
     state.folders = flattenFolders(raw, '')
     state.folderIndex = new Map(state.folders.map((f) => [f.id, f.label]))
     if (state.lastError === ERROR_CODES.FOLDER_FETCH_FAILED) clearLastError()
   } catch (err) {
-    eagle.log.error(`[clipboard-watcher] refreshFolders failed: ${err && err.message ? err.message : err}`)
+    if (request !== folderRequest) return
+    eagle.log.error(`[clipboard-watcher] refreshFolders failed: ${errorDetail(err)}`)
     state.folders = []
     state.folderIndex = new Map()
     setLastError(ERROR_CODES.FOLDER_FETCH_FAILED)
@@ -43,68 +43,97 @@ async function refreshFolders() {
   return state.folders
 }
 
-/**
- * 回填指定文件夹的 hash 集合。
- * 整组替换：扫完整个 folder 用 tempSet 替换 hashSetByFolder[folderId]，
- * 这样 Eagle 里已删的 item 不会残留旧 hash（修 v1.0.x 的 #4）。
- * 节流：非 force 模式下 5s 内已回填过则跳过。
- */
-async function performBackfillFolder(folderId, options) {
-  const opts = options || {}
-  const force = !!opts.force
-  const freshMs = typeof opts.freshMs === 'number' ? opts.freshMs : BACKFILL_FRESH_MS
-
-  if (!folderId) return
-  if (state.indexingFolderId === folderId) return // 已在跑
-
-  if (!force) {
-    const lastAt = state.lastBackfillAt.get(folderId) || 0
-    if (Date.now() - lastAt < freshMs) return
+function pruneFolderIndexes(folderIds) {
+  const keep = new Set(folderIds)
+  for (const map of [state.hashSetByFolder, state.candidatesByFolder, state.lastBackfillAt]) {
+    for (const id of map.keys()) if (!keep.has(id)) map.delete(id)
   }
+}
+
+async function performBackfillFolder(folderId, options = {}) {
+  const { force = false, freshMs = BACKFILL_FRESH_MS, current = () => true } = options
+  if (!folderId || !current()) return false
+  if (!force && state.lastBackfillAt.has(folderId) &&
+      Date.now() - state.lastBackfillAt.get(folderId) < freshMs) return true
 
   state.indexingFolderId = folderId
   state.indexingProgress = 0
   state.indexingTotal = 0
   scheduleRender()
 
-  const tempSet = new Set()
+  const hashes = new Set()
+  const candidates = new Map()
   try {
-    const items = await eagle.item.get({ folders: [folderId] })
-    state.indexingTotal = Array.isArray(items) ? items.length : 0
-    scheduleRender()
-
-    for (let i = 0; i < state.indexingTotal; i++) {
-      if (state.indexingFolderId !== folderId) break
+    assertCurrentLibrary()
+    const items = await readHost(() => eagle.item.get({ folders: [folderId] }))
+    if (!current()) return false
+    if (!Array.isArray(items)) throw problem(ERROR_CODES.BACKFILL_FAILED)
+    state.indexingTotal = items.length
+    for (let i = 0; i < items.length; i++) {
       const item = items[i]
-      try {
-        if (item && typeof item.filePath === 'string' && fs.existsSync(item.filePath)) {
-          const buffer = fs.readFileSync(item.filePath)
-          const hash = computeHash(buffer)
-          if (hash) tempSet.add(hash)
+      if (item && !item.isDeleted) {
+        const hash = pngHashFromItem(item)
+        if (hash) {
+          hashes.add(hash)
+        } else if (item.id && Number.isSafeInteger(item.size) && item.size > 0) {
+          // 只留 ID。文件路径有时是宿主按当前资源库动态生成的 getter。
+          if (!candidates.has(item.size)) candidates.set(item.size, [])
+          candidates.get(item.size).push(item.id)
         }
-      } catch (err) {
-        eagle.log.warn(
-          `[clipboard-watcher] backfill skip ${item && item.id}: ${err && err.message ? err.message : err}`
-        )
       }
-      state.indexingProgress = i + 1
       if ((i + 1) % BACKFILL_YIELD_EVERY === 0) {
+        state.indexingProgress = i + 1
         scheduleRender()
         await sleep(0)
+        if (!current()) return false
       }
     }
-    state.hashSetByFolder.set(folderId, tempSet)
+    if (!current()) return false
+    assertCurrentLibrary()
+    state.hashSetByFolder.set(folderId, hashes)
+    state.candidatesByFolder.set(folderId, candidates)
     state.lastBackfillAt.set(folderId, Date.now())
-    eagle.log.info(
-      `[clipboard-watcher] backfill done folder=${folderId} indexed=${tempSet.size} items=${state.indexingTotal} force=${force}`
-    )
+    eagle.log.info(`[clipboard-watcher] indexed metadata: items=${items.length} png=${hashes.size}`)
+    return true
   } catch (err) {
-    eagle.log.error(`[clipboard-watcher] backfill failed: ${err && err.message ? err.message : err}`)
+    if (!current()) return false
+    eagle.log.error(`[clipboard-watcher] backfill failed: ${errorDetail(err)}`)
     setLastError(ERROR_CODES.BACKFILL_FAILED)
+    return false
   } finally {
-    if (state.indexingFolderId === folderId) state.indexingFolderId = null
+    state.indexingFolderId = null
     scheduleRender()
   }
+}
+
+// 非 PNG 只有在新输入大小完全相同且启用去重时，才按需核对本机已有的文件头。
+async function alreadySaved(folderId, hash, size, current) {
+  const hashes = state.hashSetByFolder.get(folderId)
+  if (hashes && hashes.has(hash)) return true
+  const candidates = state.candidatesByFolder.get(folderId)
+  const ids = candidates && candidates.get(size)
+  if (!ids) return false
+  while (ids.length) {
+    const id = ids[ids.length - 1]
+    if (!current()) return false
+    assertCurrentLibrary()
+    const item = await readHost(() => eagle.item.getById(id))
+    if (!current()) return false
+    assertCurrentLibrary()
+    if (!item || item.isDeleted || item.size !== size ||
+        (Array.isArray(item.folders) && !item.folders.includes(folderId))) {
+      ids.pop()
+      continue
+    }
+    const prefix = await readHost(() => readFileHash(item.filePath))
+    if (!current()) return false
+    hashes.add(prefix.hash)
+    ids.pop()
+    if (!ids.length) candidates.delete(size)
+    if (hashes.has(hash)) return true
+  }
+  candidates.delete(size)
+  return hashes.has(hash)
 }
 
 function backfillFolder(folderId, options) {
@@ -114,15 +143,11 @@ function backfillFolder(folderId, options) {
 }
 
 async function backfillFolders(folderIds, options) {
-  const uniqueIds = Array.from(new Set((Array.isArray(folderIds) ? folderIds : []).filter(Boolean)))
+  const uniqueIds = new Set((Array.isArray(folderIds) ? folderIds : []).filter(Boolean))
   for (const folderId of uniqueIds) {
-    await backfillFolder(folderId, options)
+    if (!await backfillFolder(folderId, options)) return false
   }
-}
-
-async function resetFolderIndex() {
-  if (!state.config || !state.config.folderId) return
-  await backfillFolder(state.config.folderId, { force: true })
+  return true
 }
 
 module.exports = {
@@ -130,5 +155,6 @@ module.exports = {
   refreshFolders,
   backfillFolder,
   backfillFolders,
-  resetFolderIndex,
+  pruneFolderIndexes,
+  alreadySaved,
 }

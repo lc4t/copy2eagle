@@ -4,6 +4,19 @@
 
 const os = require('os')
 
+const platform = require('./platform')
+const { trace } = platform()
+
+function errorDetail(err, original = err?.stack || err) {
+  return platform().errorDetail?.(err) ?? original
+}
+
+function problem(code) {
+  const err = new Error(code)
+  err.watcherCode = code
+  return err
+}
+
 function pad(n) {
   return String(n).padStart(2, '0')
 }
@@ -23,14 +36,29 @@ function sleep(ms) {
 }
 
 /**
- * 轻量 hash：长度 + 前 256 字节 base64 前 32 字符
- * 不用 crypto 库，足够区分剪贴板里的图（去重用，非安全场景）。
+ * 保留 ADR-002 的指纹。32 个 Base64 字符只取决于前 24 字节。
+ * 用于轻量去重，相同长度和前缀的不同文件仍会碰撞。
  */
 function computeHash(buffer) {
   if (!buffer || typeof buffer.length !== 'number') return null
-  const len = buffer.length
-  const prefix = buffer.slice(0, 256).toString('base64').slice(0, 32)
-  return `${len}_${prefix}`
+  return hashFromPrefix(buffer.length, buffer)
+}
+
+function hashFromPrefix(size, buffer) {
+  return `${size}_${buffer.slice(0, 24).toString('base64')}`
+}
+
+// PNG 签名、IHDR 长度与类型共 16 字节，余下 8 字节是大端像素宽高。
+function pngHashFromItem(item) {
+  if (String(item.ext).toLowerCase() !== 'png') return null
+  const { size, width, height } = item
+  if (!Number.isSafeInteger(size) || size < 24 ||
+      ![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 0x7fffffff)) return null
+  const header = Buffer.alloc(24)
+  header.write('89504e470d0a1a0a0000000d49484452', 'hex')
+  header.writeUInt32BE(width, 16)
+  header.writeUInt32BE(height, 20)
+  return hashFromPrefix(size, header)
 }
 
 function getHostname() {
@@ -82,11 +110,16 @@ function shortTime(d) {
 }
 
 module.exports = {
+  trace,
+  errorDetail,
+  problem,
   pad,
   nowStamp,
   tmpFileStamp,
   sleep,
   computeHash,
+  hashFromPrefix,
+  pngHashFromItem,
   getHostname,
   parseTags,
   renderTemplate,

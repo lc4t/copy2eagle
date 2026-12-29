@@ -1,364 +1,253 @@
-/*
- * ui.js — DOM 渲染 + 事件分发（v1.3.0：接 i18n）
- *
- * 不持状态，只读 ClipboardWatcher.getSnapshot()，写通过 CW.xxx 方法回传。
- */
+/* ui.js — 主面板和设置页使用同一份宿主快照。切换页面不重建监听器。 */
+const { t, getLocale } = require('./lib/i18n')
+const { errorDetail } = require('./lib/utils')
+const $ = id => document.getElementById(id)
+const field = key => t('fields.' + key)
+const CW = window.ClipboardWatcher
+let bound = false
+let localeLabel
+let shownFolders
+let previousRecent
 
-const { t } = require('./lib/i18n')
-
-function $(id) {
-  return document.getElementById(id)
+function labels() {
+  localeLabel = field('title')
+  document.title = localeLabel
+  document.documentElement.lang = getLocale() === 'zh' ? 'zh-CN' : 'en'
+  document.querySelector('h1').textContent = localeLabel
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = field(el.dataset.i18n)
+  shownFolders = previousRecent = null
 }
 
-function applyTheme(snapshot) {
-  document.documentElement.setAttribute('data-theme', snapshot.isDark ? 'dark' : 'light')
-}
+function renderStatus(s) {
+  const waiting = s.waiting && s.config.enabled
+  let message
+  if (s.config.needsFolderConfirmation) message = field('pending')
+  else if (waiting) message = t('status.waiting')
+  else if (s.indexing) {
+    const { progress, total } = s.indexing
+    message = total > 0 ? t('status.indexing_with_total', null, progress, total) : t('status.indexing')
+  } else if (s.runtimeStatus === 'error') message = t(s.config.enabled ? 'status.paused' : 'status.error')
+  else message = t(s.runtimeStatus === 'running' ? 'status.running' : 'status.idle')
+  $('cw-status-dot').dataset.status = waiting || s.indexing || s.config.needsFolderConfirmation ? 'waiting' : s.runtimeStatus
+  $('cw-status-text').textContent = message
+  const count = t('status.today_count', null, s.todayCount)
+  $('cw-status-count').textContent = s.lifetimeCount
+    ? count + '  ·  ' + t('status.lifetime_count', null, s.lifetimeCount) : count
 
-function renderStatus(snapshot) {
-  const dot = $('cw-status-dot')
-  const text = $('cw-status-text')
-  const count = $('cw-status-count')
-  dot.dataset.status = snapshot.runtimeStatus
-  if (snapshot.indexing) {
-    const { progress, total } = snapshot.indexing
-    text.textContent = total > 0
-      ? t('status.indexing_with_total', null, progress, total)
-      : t('status.indexing')
-  } else if (snapshot.runtimeStatus === 'running') {
-    text.textContent = t('status.running')
-  } else if (snapshot.runtimeStatus === 'error') {
-    text.textContent = t('status.error')
-  } else {
-    text.textContent = t('status.idle')
-  }
-  if (snapshot.lifetimeCount && snapshot.lifetimeCount > 0) {
-    count.textContent = `${t('status.today_count', null, snapshot.todayCount)} · ${t('status.lifetime_count', null, snapshot.lifetimeCount)}`
-  } else {
-    count.textContent = t('status.today_count', null, snapshot.todayCount)
-  }
-}
-
-function renderError(snapshot) {
   const banner = $('cw-error-banner')
-  if (snapshot.lastError) {
-    let msg = t(`errors.${snapshot.lastError}`, t('errors.UNKNOWN'))
-    if (snapshot.retryRemainingSec > 0 && snapshot.lastError === 'POLL_FAILED') {
-      msg = t('status.retry_in', null, snapshot.retryRemainingSec)
-    } else if (snapshot.lastError === 'INSTANCE_CONFLICT' && snapshot.instanceConflict) {
-      msg = t('errors.INSTANCE_CONFLICT', null, snapshot.instanceConflict.otherVersion || 'unknown')
-    }
-    banner.textContent = msg
-    banner.dataset.visible = 'true'
-  } else {
-    banner.textContent = ''
-    banner.dataset.visible = 'false'
+  let error = ''
+  if (s.lastError === 'POLL_FAILED' && s.retryRemainingSec > 0) {
+    error = t('status.retry_in', null, s.retryRemainingSec)
+  } else if (s.lastError) {
+    error = t('errors.' + s.lastError, t('errors.UNKNOWN'), s.instanceConflict?.otherVersion || '?')
   }
+  if (banner.textContent !== error) banner.textContent = error
+  banner.hidden = !error
 }
 
-function renderFolders(snapshot) {
+function renderFolder({ folders, config, folderLabel }) {
   const select = $('cw-folder')
-  const hint = $('cw-folder-hint')
-  const current = snapshot.config.folderId || ''
-  select.innerHTML = ''
-
-  const placeholder = document.createElement('option')
-  placeholder.value = ''
-  placeholder.textContent = snapshot.folders.length
-    ? t('fields.folder_placeholder_select')
-    : t('fields.folder_placeholder_empty')
-  select.appendChild(placeholder)
-
-  for (const f of snapshot.folders) {
-    const opt = document.createElement('option')
-    opt.value = f.id
-    opt.textContent = f.label
-    if (f.id === current) opt.selected = true
-    select.appendChild(opt)
-  }
-
-  if (!snapshot.folders.length) {
-    hint.textContent = t('fields.folder_hint_empty')
-  } else if (!current) {
-    hint.textContent = t('fields.folder_hint_pick')
-  } else {
-    hint.textContent = t('fields.folder_hint_current', null, snapshot.folderLabel || current)
-  }
-}
-
-function renderToggle(snapshot) {
-  const toggle = $('cw-enabled')
-  toggle.checked = !!snapshot.config.enabled
-  toggle.disabled = !snapshot.config.folderId
-}
-
-function renderScreenshotButton(snapshot) {
-  const btn = $('cw-screenshot')
-  const hint = $('cw-screenshot-hint')
-  const macSupported = snapshot.platform === 'darwin'
-  btn.disabled = !macSupported || !snapshot.config.folderId
-  if (!macSupported) {
-    hint.textContent = t('fields.screenshot_hint_win')
-  } else if (!snapshot.config.folderId) {
-    hint.textContent = t('fields.screenshot_hint_no_folder')
-  } else if (!snapshot.config.enabled) {
-    hint.textContent = t('fields.screenshot_hint_not_running')
-  } else {
-    hint.textContent = t('fields.screenshot_hint_running')
-  }
-}
-
-function formatSeconds(ms) {
-  return `${(ms / 1000).toFixed(1)} ${t('fields.interval_unit')}`
-}
-
-function renderAdvanced(snapshot) {
-  const CW = window.ClipboardWatcher
-  const intervalSec = snapshot.config.intervalMs / 1000
-  $('cw-interval').value = intervalSec
-  $('cw-interval-value').textContent = formatSeconds(snapshot.config.intervalMs)
-
-  const tagsInput = $('cw-tags')
-  tagsInput.value = snapshot.config.tags
-  tagsInput.placeholder = snapshot.defaults.tags
-
-  // v1.5 命名模板
-  const tplInput = $('cw-name-template')
-  // 用户主动 focus 时不打断编辑（避免重渲染覆盖正在输入的内容）
-  if (document.activeElement !== tplInput) {
-    tplInput.value = snapshot.config.nameTemplate || ''
-  }
-  tplInput.placeholder = (CW && CW.DEFAULT_NAME_TEMPLATE) || '{source} {dims} {timestamp}'
-  const previewEl = $('cw-name-template-preview')
-  if (previewEl && CW && typeof CW.previewNameTemplate === 'function') {
-    previewEl.textContent = CW.previewNameTemplate(tplInput.value || tplInput.placeholder)
-  }
-
-  const radios = document.getElementsByName('cw-duplicate')
-  for (const r of radios) r.checked = r.value === snapshot.config.duplicateStrategy
-
-  $('cw-notify').checked = !!snapshot.config.notifyOnImport
-  $('cw-mixed').checked = !!snapshot.config.importMixedContent
-  $('cw-multi-file').checked = !!snapshot.config.importMultipleFiles
-
-  const resetBtn = $('cw-reset-index')
-  resetBtn.disabled = !snapshot.config.folderId || !!snapshot.indexing
-  if (snapshot.indexing) {
-    resetBtn.textContent = t('fields.reset_index_indexing', null, snapshot.indexing.progress, snapshot.indexing.total)
-  } else {
-    resetBtn.textContent = t('fields.reset_index_default')
-  }
-
-  const multiHint = $('cw-multi-file-hint')
-  if (snapshot.platform === 'darwin') multiHint.textContent = t('fields.multi_file_hint_mac')
-  else if (snapshot.platform === 'win32') multiHint.textContent = t('fields.multi_file_hint_win')
-  else multiHint.textContent = t('fields.multi_file_hint_unknown')
-
-  // v1.4 路由 3 个 select
-  renderRoutingSelect('cw-route-screenshot', snapshot.config.folderIdScreenshot, snapshot)
-  renderRoutingSelect('cw-route-clipboard', snapshot.config.folderIdClipboard, snapshot)
-  renderRoutingSelect('cw-route-files', snapshot.config.folderIdFiles, snapshot)
-}
-
-function renderRoutingSelect(elId, current, snapshot) {
-  const sel = $(elId)
-  if (!sel) return
-  sel.innerHTML = ''
-  const blank = document.createElement('option')
-  blank.value = ''
-  blank.textContent = t('fields.routing_use_main')
-  sel.appendChild(blank)
-  for (const f of snapshot.folders) {
-    const opt = document.createElement('option')
-    opt.value = f.id
-    opt.textContent = f.label
-    if (f.id === current) opt.selected = true
-    sel.appendChild(opt)
-  }
-  if (!current) sel.value = ''
-}
-
-function renderRecent(snapshot) {
-  const CW = window.ClipboardWatcher
-  const box = $('cw-recent')
-  const list = snapshot.recentImports && snapshot.recentImports.length ? snapshot.recentImports : []
-  if (!list.length) {
-    box.classList.add('cw-recent-empty')
-    box.classList.remove('cw-recent-list')
-    box.textContent = t('fields.recent_empty')
-    return
-  }
-  box.classList.remove('cw-recent-empty')
-  box.classList.add('cw-recent-list')
-  box.innerHTML = ''
-  for (const entry of list) {
-    const card = document.createElement('div')
-    card.className = 'cw-recent-card'
-    if (entry.itemId) {
-      card.classList.add('cw-recent-card-clickable')
-      card.title = t('fields.recent_open_in_eagle')
-      card.addEventListener('click', () => {
-        if (CW && typeof CW.openItem === 'function') {
-          safeAction('openItem', () => CW.openItem(entry.itemId))
-        }
-      })
+  const current = config.folderId || ''
+  const blank = field(folders.length ? 'folder_placeholder_select' : 'folder_placeholder_empty')
+  // Eagle 刷新目录时才替换数组，倒计时和导入进度不重建下拉菜单。
+  if (shownFolders?.folders !== folders || shownFolders.current !== current) {
+    const options = document.createDocumentFragment()
+    options.appendChild(new Option(blank, ''))
+    if (current && !folderLabel) {
+      const missing = new Option(field('folder_missing'), current)
+      missing.disabled = true
+      options.appendChild(missing)
     }
-    const title = document.createElement('div')
-    title.className = 'cw-recent-title'
-    title.textContent = entry.name
-    card.appendChild(title)
-
-    const meta = document.createElement('div')
-    meta.className = 'cw-recent-meta'
-    meta.textContent = `${entry.importedAt} → ${entry.folderLabel || '—'}`
-    card.appendChild(meta)
-
-    box.appendChild(card)
+    for (const folder of folders) options.appendChild(new Option(folder.label, folder.id))
+    select.replaceChildren(options)
+    shownFolders = { folders, current }
   }
+  select.value = current
+  select.disabled = !folders.length
+  select.title = folderLabel || ''
+  const hint = $('cw-folder-hint')
+  hint.textContent = folderLabel || (current ? field('folder_missing') : blank)
+  hint.classList.toggle('muted', !folderLabel)
+  const pending = config.needsFolderConfirmation
+  const toggle = $('cw-enabled')
+  toggle.checked = config.enabled
+  toggle.disabled = pending || (!config.enabled && !folderLabel)
+  $('cw-confirmation').hidden = !pending
+  $('cw-capture').hidden = pending
+  const confirm = $('cw-confirm')
+  $('cw-confirm-folder').textContent = folderLabel || field(folders.length ? 'folder_placeholder_select' : 'folder_hint_empty')
+  confirm.disabled = !pending || !folderLabel
+  confirm.textContent = field(config.resumeOnConfirm ? 'confirm_resume' : 'confirm_only')
 }
 
-function renderStaticLabels() {
-  // 静态文案：只渲染一次
-  const map = [
-    ['cw-folder-label', 'fields.folder_label'],
-    ['cw-toggle-label', 'fields.enable_label'],
-    ['cw-recent-label', 'fields.recent_label'],
-    ['cw-advanced-summary', 'fields.advanced_summary'],
-    ['cw-interval-label', 'fields.interval_label'],
-    ['cw-tags-label', 'fields.tags_label'],
-    ['cw-duplicate-label', 'fields.duplicate_label'],
-    ['cw-duplicate-skip-label', 'fields.duplicate_skip'],
-    ['cw-duplicate-allow-label', 'fields.duplicate_allow'],
-    ['cw-duplicate-hint', 'fields.duplicate_hint'],
-    ['cw-reset-index-hint', 'fields.reset_index_hint'],
-    ['cw-notify-label', 'fields.notify_label'],
-    ['cw-mixed-label', 'fields.mixed_label'],
-    ['cw-multi-file-label', 'fields.multi_file_label'],
-    ['cw-name-template-label', 'fields.name_template_label'],
-    ['cw-name-template-hint', 'fields.name_template_hint'],
-    ['cw-name-template-preview-label', 'fields.name_template_preview_label'],
-    ['cw-name-template-reset', 'fields.name_template_reset'],
-    ['cw-screenshot', 'fields.screenshot_button'],
-    ['cw-routing-section-label', 'fields.routing_section_label'],
-    ['cw-routing-section-hint', 'fields.routing_section_hint'],
-    ['cw-route-screenshot-label', 'fields.routing_screenshot_label'],
-    ['cw-route-clipboard-label', 'fields.routing_clipboard_label'],
-    ['cw-route-files-label', 'fields.routing_files_label'],
-  ]
-  for (const [id, key] of map) {
-    const el = $(id)
-    if (el) el.textContent = t(key)
+function renderCapture(s) {
+  const paused = s.config.enabled && (s.runtimeStatus !== 'running' || s.waiting || s.indexing)
+  const button = $('cw-screenshot')
+  button.hidden = !s.captureSupported
+  button.disabled = !s.captureSupported || !s.folderLabel || !!paused || s.capturing || s.config.needsFolderConfirmation
+  $('cw-screenshot-label').textContent = field(s.capturing ? 'screenshot_busy' : 'screenshot_button')
+  let hint = 'screenshot_hint_running'
+  if (!s.folders.length) hint = 'folder_hint_empty'
+  else if (!s.folderLabel) hint = 'screenshot_hint_no_folder'
+  else if (paused) hint = 'screenshot_hint_paused'
+  else if (!s.captureSupported) hint = 'screenshot_hint_unsupported'
+  else if (!s.config.enabled) hint = 'screenshot_hint_not_running'
+  $('cw-screenshot-hint').textContent = field(hint)
+}
+
+function renderInterval(seconds) {
+  const value = seconds.toFixed(1) + ' ' + field('interval_unit')
+  $('cw-interval-value').textContent = value
+  $('cw-interval').setAttribute('aria-valuetext', value)
+}
+
+function previewName() {
+  $('cw-name-template-preview').textContent = CW.previewNameTemplate($('cw-name-template').value || CW.DEFAULT_NAME_TEMPLATE)
+}
+
+function renderPreferences(s) {
+  if ($('cw-preferences').hidden) return
+  const config = s.config
+  const interval = $('cw-interval')
+  if (document.activeElement !== interval) interval.value = config.intervalMs / 1000
+  renderInterval(Number(interval.value))
+  const tags = $('cw-tags')
+  if (document.activeElement !== tags) tags.value = config.tags
+  tags.placeholder = s.defaults.tags
+  const template = $('cw-name-template')
+  if (document.activeElement !== template) template.value = config.nameTemplate
+  template.placeholder = CW.DEFAULT_NAME_TEMPLATE
+  previewName()
+  for (const input of document.getElementsByName('cw-duplicate')) input.checked = input.value === config.duplicateStrategy
+  $('cw-duplicate-hint').textContent = field(config.duplicateStrategy === 'skip' ? 'duplicate_hint' : 'allow_hint')
+  $('cw-notify').checked = config.notifyOnImport
+  $('cw-mixed').checked = config.importMixedContent
+  $('cw-multi-file').checked = config.importMultipleFiles
+  const reset = $('cw-reset-index')
+  reset.disabled = !config.enabled || !s.folderLabel || !!s.indexing || s.waiting || s.capturing
+  reset.textContent = s.indexing
+    ? t('fields.reset_index_indexing', null, s.indexing.progress, s.indexing.total)
+    : field('reset_index_default')
+}
+
+function recentItem(entry) {
+  const row = document.createElement(entry.itemId ? 'button' : 'div')
+  row.className = 'item'
+  const svg = 'http://www.w3.org/2000/svg'
+  const icon = document.createElementNS(svg, 'svg')
+  icon.setAttribute('class', 'icon')
+  icon.setAttribute('aria-hidden', 'true')
+  const use = document.createElementNS(svg, 'use')
+  const kind = ['files', 'screenshot'].includes(entry.source) ? entry.source : 'clipboard'
+  use.setAttribute('href', '#icon-' + kind)
+  icon.appendChild(use)
+  const details = document.createElement('span')
+  details.className = 'details'
+  // 默认文件名自带时间。列表单独显示时间，完整文件名保留在悬浮提示中。
+  const original = kind === 'clipboard' ? 'Clipboard' : 'Screenshot'
+  const generated = [original, entry.dims, entry.importedAt].filter(Boolean).join(' ')
+  const simple = kind !== 'files' && entry.name === generated
+  const name = simple ? field('source_' + kind) : entry.name
+  const summary = [entry.folderLabel, simple && entry.dims?.replace('x', ' × ')].filter(Boolean).join('  ·  ')
+  for (const [style, text] of [['name', name], ['muted', summary]]) {
+    const part = document.createElement('span')
+    part.className = style + ' truncate'
+    part.textContent = text || ''
+    details.appendChild(part)
   }
-  // hint 段
-  const intervalHint = $('cw-interval-hint')
-  if (intervalHint) intervalHint.textContent = t('fields.interval_hint')
+  const time = document.createElement('time')
+  time.textContent = entry.importedAt.slice(-8)
+  time.dateTime = entry.importedAt.replace(' ', 'T')
+  row.append(icon, details, time)
+  row.title = [entry.name, entry.folderLabel, entry.importedAt].filter(Boolean).join('\n')
+  if (entry.itemId) {
+    row.type = 'button'
+    row.title += '\n' + field('recent_open_in_eagle')
+    row.addEventListener('click', () => safeAction('openItem', () => CW.openItem(entry.itemId)))
+  }
+  return row
+}
+
+function renderRecent(s) {
+  const list = s.recentImports
+  const box = $('cw-recent')
+  $('cw-empty').hidden = !!list.length
+  $('cw-empty-text').textContent = field(s.runtimeStatus === 'running' ? 'recent_ready' : 'recent_empty')
+  box.hidden = !list.length
+  if (previousRecent?.length === list.length && list.every((entry, i) => entry === previousRecent[i])) return
+  previousRecent = list
+  box.replaceChildren(...list.map(recentItem))
 }
 
 function render() {
-  const CW = window.ClipboardWatcher
-  if (!CW) return
-  const snapshot = CW.getSnapshot()
-  applyTheme(snapshot)
-  renderStatus(snapshot)
-  renderError(snapshot)
-  renderFolders(snapshot)
-  renderToggle(snapshot)
-  renderScreenshotButton(snapshot)
-  renderAdvanced(snapshot)
-  renderRecent(snapshot)
+  if (!bound || !CW?.state.config) return
+  const s = CW.getSnapshot()
+  if (localeLabel !== field('title')) labels()
+  document.documentElement.dataset.theme = s.isDark ? 'dark' : 'light'
+  renderStatus(s)
+  renderFolder(s)
+  renderCapture(s)
+  renderRecent(s)
+  renderPreferences(s)
 }
 
 async function safeAction(label, fn) {
-  const CW = window.ClipboardWatcher
   try {
     await fn()
   } catch (err) {
-    eagle.log.error(`[clipboard-watcher] ui action "${label}" failed: ${err && err.message ? err.message : err}`)
-    if (CW && CW.state && !CW.state.lastError) CW.state.lastError = 'UNKNOWN'
+    eagle.log.error('[clipboard-watcher] ui action ' + label + ' failed: ' + errorDetail(err))
+    if (!CW.state.lastError) CW.state.lastError = 'UNKNOWN'
   } finally {
     render()
   }
 }
 
+function showPreferences(show) {
+  // 焦点还在输入框时，先由 change 提交编辑，再切换页面。
+  document.activeElement?.blur()
+  $('cw-main-bar').hidden = $('cw-home').hidden = show
+  $('cw-prefs-bar').hidden = $('cw-preferences').hidden = !show
+  if (show) $('cw-preferences').scrollTop = 0
+  render()
+  $(show ? 'cw-back' : 'cw-settings').focus({ preventScroll: true })
+}
+
 function bindEvents() {
-  const CW = window.ClipboardWatcher
-  if (!CW) return
-
-  // 静态文案先渲染一次
-  renderStaticLabels()
-
-  $('cw-folder').addEventListener('change', (e) => {
-    safeAction('selectFolder', () => CW.selectFolder(e.target.value || null))
+  if (bound || !CW) return
+  bound = true
+  labels()
+  render()
+  $('cw-settings').addEventListener('click', () => showPreferences(true))
+  $('cw-back').addEventListener('click', () => showPreferences(false))
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || $('cw-preferences').hidden) return
+    e.preventDefault()
+    showPreferences(false)
   })
-  $('cw-enabled').addEventListener('change', (e) => {
-    safeAction('toggleEnabled', () => (
-      e.target.checked ? CW.enableWatcher() : CW.disableWatcher()
-    ))
-  })
-  $('cw-screenshot').addEventListener('click', () => {
-    safeAction('screenshot', () => CW.triggerScreenshot())
-  })
-  $('cw-interval').addEventListener('input', (e) => {
-    const sec = Number(e.target.value)
-    $('cw-interval-value').textContent = `${sec.toFixed(1)} ${t('fields.interval_unit')}`
-  })
-  $('cw-interval').addEventListener('change', (e) => {
-    const ms = Math.round(Number(e.target.value) * 1000)
-    safeAction('intervalMs', () => CW.updateIntervalMs(ms))
-  })
-  $('cw-tags').addEventListener('change', (e) => {
-    safeAction('tags', () => CW.saveConfig({ tags: e.target.value }))
-  })
-  for (const r of document.getElementsByName('cw-duplicate')) {
-    r.addEventListener('change', (e) => {
-      if (e.target.checked) safeAction('duplicateStrategy', () => CW.saveConfig({ duplicateStrategy: e.target.value }))
+  const on = (name, action, event = 'change') => {
+    $('cw-' + name).addEventListener(event, e => safeAction(name, () => action(e.target)))
+  }
+  on('folder', input => CW.selectFolder(input.value || null))
+  on('enabled', input => input.checked ? CW.enableWatcher() : CW.disableWatcher())
+  on('confirm', () => CW.confirmFolder($('cw-folder').value), 'click')
+  on('screenshot', () => CW.triggerScreenshot(), 'click')
+  $('cw-interval').addEventListener('input', e => renderInterval(Number(e.target.value)))
+  on('interval', input => CW.updateIntervalMs(Math.round(Number(input.value) * 1000)))
+  on('tags', input => CW.saveConfig({ tags: input.value }))
+  on('notify', input => CW.saveConfig({ notifyOnImport: input.checked }))
+  on('mixed', input => CW.saveConfig({ importMixedContent: input.checked }))
+  on('multi-file', input => CW.saveConfig({ importMultipleFiles: input.checked }))
+  for (const input of document.getElementsByName('cw-duplicate')) {
+    input.addEventListener('change', () => {
+      if (input.checked) safeAction('duplicateStrategy', () => CW.saveConfig({ duplicateStrategy: input.value }))
     })
   }
-  $('cw-notify').addEventListener('change', (e) => {
-    safeAction('notifyOnImport', () => CW.saveConfig({ notifyOnImport: e.target.checked }))
-  })
-  $('cw-mixed').addEventListener('change', (e) => {
-    safeAction('importMixedContent', () => CW.saveConfig({ importMixedContent: e.target.checked }))
-  })
-  $('cw-multi-file').addEventListener('change', (e) => {
-    safeAction('importMultipleFiles', () => CW.saveConfig({ importMultipleFiles: e.target.checked }))
-  })
-  $('cw-reset-index').addEventListener('click', () => {
-    safeAction('resetIndex', () => CW.resetFolderIndex())
-  })
-
-  // v1.4：路由 select
-  $('cw-route-screenshot').addEventListener('change', (e) => {
-    safeAction('routeScreenshot', () => CW.updateRouteFolder('folderIdScreenshot', e.target.value || null))
-  })
-  $('cw-route-clipboard').addEventListener('change', (e) => {
-    safeAction('routeClipboard', () => CW.updateRouteFolder('folderIdClipboard', e.target.value || null))
-  })
-  $('cw-route-files').addEventListener('change', (e) => {
-    safeAction('routeFiles', () => CW.updateRouteFolder('folderIdFiles', e.target.value || null))
-  })
-
-  // v1.5：命名模板（M13）
-  $('cw-name-template').addEventListener('input', (e) => {
-    const tpl = e.target.value
-    const previewEl = $('cw-name-template-preview')
-    if (previewEl && typeof CW.previewNameTemplate === 'function') {
-      previewEl.textContent = CW.previewNameTemplate(tpl || CW.DEFAULT_NAME_TEMPLATE)
-    }
-  })
-  $('cw-name-template').addEventListener('change', (e) => {
-    safeAction('nameTemplate', () => CW.saveConfig({ nameTemplate: e.target.value }))
-  })
-  $('cw-name-template-reset').addEventListener('click', () => {
-    safeAction('nameTemplateReset', () =>
-      CW.saveConfig({ nameTemplate: CW.DEFAULT_NAME_TEMPLATE || '{source} {dims} {timestamp}' })
-    )
-  })
+  on('reset-index', () => CW.resetFolderIndex(), 'click')
+  $('cw-name-template').addEventListener('input', previewName)
+  on('name-template', input => CW.saveConfig({ nameTemplate: input.value }))
+  on('name-template-reset', () => CW.saveConfig({ nameTemplate: CW.DEFAULT_NAME_TEMPLATE }), 'click')
 }
 
 window.ClipboardWatcherUI = { render }
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bindEvents)
-} else {
-  bindEvents()
-}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindEvents)
+else bindEvents()

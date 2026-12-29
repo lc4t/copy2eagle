@@ -1,175 +1,191 @@
-# Eagle Plugin Center 提交材料 — v1.5.8
+# Eagle Plugin Center 提交材料 · 1.6.0
 
-> 提交时直接复制下方对应段。中英文双版本均已准备。
-> Eagle Plugin Center 后台填表项次序可能调整，按对应字段对号入座即可。
-
----
-
-## 1. 基本信息
+## 基本信息
 
 | 字段 | 内容 |
 |---|---|
-| Plugin Name (English alias) | Clipboard Image Archive |
-| Plugin Name (中文 / manifest) | 剪贴板图片留存 |
-| Version | 1.5.8 |
+| 简体中文名称 | 剪贴板图片留存 |
+| English name | Clipboard Image Archive |
+| Version | 1.6.0 |
 | Plugin ID | 06343a32-d63f-4a04-bdcc-a0ca1e6f12aa |
+| Platform | macOS / Windows |
 | Author | lc4t |
-| Author Email | lc4t0.0@gmail.com |
+| Email | lc4t0.0@gmail.com |
 | Homepage | https://github.com/lc4t/copy2eagle |
-| Bug Report | https://github.com/lc4t/copy2eagle/issues |
+| Support | https://github.com/lc4t/copy2eagle/issues |
 | License | MIT |
-| Platform | macOS only (`manifest.platform = "mac"`) |
+| Category | Productivity |
+| 关键词 | 剪贴板, 选区截图, 自动保存, 批量导入, 去重 |
+| Keywords | clipboard, screenshot, auto-save, batch import, duplicates |
 
----
-
-## 2. 分类与关键词
-
-**Category（建议）**：
-- 一级：`Productivity` / 工具
-- 二级（若有）：`Import Tools` / `Clipboard` / 导入
-
-**Keywords**（不超过 6 个，逗号分隔）：
-
-英文：
-```
-clipboard, screenshot, auto-import, productivity, watcher, batch-import
-```
-
-中文：
-```
-剪贴板, 截图, 自动入库, 效率工具, 批量导入, 自动归档
-```
-
----
-
-## 3. Description（短描述，≤ 80 字 / 词）
+## 简短描述（简体中文上限 100 个 Unicode 字符，英文上限 200 个）
 
 ### 中文短描述
 
-> 复制图片、截图、Cmd/Ctrl+C 多张图片，都自动保存到你指定的 Eagle 文件夹。开了就忘，专注内容本身。
+> 在 macOS 和 Windows 上，把复制的图片和选区截图自动保存到指定的 Eagle 文件夹。
 
 ### English short description
 
-> Automatically save copied images, screenshots, and copied image files into your chosen Eagle folders on macOS.
+> Save copied images and region screenshots to an Eagle folder on macOS and Windows.
 
----
-
-## 4. Description（长描述，用于详情页）
+## 详细介绍
 
 ### 中文长描述
 
-```
-剪贴板图片留存是一个让 Eagle 自动接管图片归档的 macOS 插件。
+```text
+找参考图时，看到喜欢的配图，右键选「复制图像」就能把它收进 Eagle。只想留一小块画面，也可以直接框选。
 
-【它做什么】
-- 复制任何图片（截图 / 浏览器右键 / 其他 App 里 Cmd/Ctrl+C 图片），按设置频率自动出现在你指定的 Eagle 文件夹
-- 面板提供「立即截图」按钮（macOS），框选区域后自动入库
-- 复制带文字的图文混排内容（网页 / Word / 微信），里面的图片也会保存（可关）
-- 在 Finder 选中多张图片复制，可一次性全部入库（默认关，按需打开）
-- 智能去重：默认跳过目标文件夹已存在的同图；可改为允许重复
-- 自动加主机名标签，多机协作时方便区分图片来自哪台机器
+第一次使用
 
-【特别照顾】
-- 对 macOS 14 Sonoma「已粘贴自 Eagle」系统通知，采用 adaptive polling 自动放慢轮询：剪贴板里的图持续不变时自动从 1 秒一次降到 5 秒一次，明显减少通知频率
-- 后台运行（serviceMode），关闭面板后监听继续，不打断你正常使用 Eagle
+1. 在 Eagle 里按 P，打开「剪贴板图片留存」。
+2. 在「保存位置」中选择目标 Eagle 文件夹。如果列表为空，先在 Eagle 里建一个文件夹，再打开面板。
+3. 开启「自动保存复制的图片」，等面板显示「正在运行」。
+4. 复制一张图片。等它出现在「最近保存」里，点一下就能在 Eagle 里找到原件。
 
-【隐私】
-- 不发起任何外部网络请求
-- 不上传 / 不统计 / 不遥测
-- 所有数据均在本机处理
-- 配置存在 localStorage（每个插件独立 sandbox）
-- 临时图片只在系统临时目录短暂存在，入库完成即删除
+怎样截图
 
-适合喜欢「复制完图片就忘掉它」的用户。
+macOS 上点「立即截图」，拖动鼠标框选，按 Esc 可取消。第一次截图时，系统可能要求录屏权限。
+Windows 上按 Win+Shift+S，框选后让系统把图片复制到剪贴板。Windows 面板没有内置截图按钮。
+
+自动保存默认关闭。关闭时，复制图片或使用系统截图都不会自动入库。Mac 上需要先选好文件夹才能点「立即截图」。选好位置但没开自动保存时，截图只会进入剪贴板。开启前复制的图片需要再复制一次。
+
+批量保存和去重
+
+在「设置」中打开「保存复制的图片文件」，再选中本机图片。Mac 在 Finder 按 Cmd+C，Windows 在资源管理器按 Ctrl+C。每次最多检查 50 个文件。仅在云端的图片请先下载。
+
+图片、文件和截图都存到同一个文件夹。以前选过不同目录的用户，升级后请先确认保存位置，已有图片不会移动。插件默认会跳过识别出的重复图片。想多存一份，选「再存一份」，等 30 秒再复制同一张图。如果 Eagle 询问，请选「保留两者」。
+
+关闭面板后，只要 Eagle 还开着，插件就会继续保存。关掉自动保存可暂停，已经开始的导入仍可能完成。空闲后可能要等几秒，连续复制太快也可能漏掉中间的图片。切换资源库后请重新确认位置。出现版本提示时，检查各台设备的 Eagle 版本，等同步完成再试。
+
+权限和隐私
+
+开启自动保存后，插件在后台读取剪贴板。插件在本机运行，不发起外部网络请求，不上传图片，不修改原图。Mac 使用系统工具检查剪贴板变化、所复制的文件和本地文件状态。
+
+Windows 用系统自带的 Windows PowerShell 检查剪贴板变化，关闭自动保存后退出。监听助手不可用时，插件改为定时检查。复制文件还需要 PowerShell 读取文件列表。如果某款软件只提供传统位图，保存的画面可能偏移几像素。需要精确对齐时建议导入 PNG 文件。
+
+设置和保存数量留在本机。Eagle 返回结果后，插件会清理临时图片。默认标签和图片备注含主机名，批量导入的备注还含来源路径。共享或同步资源库时，这些信息也可能随图同步。
 ```
 
 ### English long description
 
-```
-Clipboard Image Archive lets Eagle automatically handle image archiving on macOS.
+```text
+Collect reference images without switching back to Eagle for each one. Choose Copy Image in your browser, or select just the part of the screen you want to keep.
 
-【What it does】
-- Copy any image (screenshot, browser right-click, Cmd/Ctrl+C from any app) and it appears in your chosen Eagle folder at the configured polling interval
-- "Take Screenshot" button (macOS): drag-select region, auto-import on release
-- Mixed clipboard content (image + text from web pages / Word / chat apps): the image is saved too (toggle to opt out)
-- Select multiple image files in Finder and press Cmd+C: all imported in one go (off by default, opt-in)
-- Smart deduplication: skips images already in the target folder by default; or allow duplicates if you prefer
-- Route screenshots, copied images, and copied files to separate Eagle folders
-- Customize names with source, dimensions, date, time, hostname, and import counters
-- Auto-appends hostname tag — useful when syncing Eagle libraries across machines
+Getting started
 
-【macOS 14+ aware】
-- Sonoma's "Pasted from Eagle" system banner: addressed via adaptive polling. When the clipboard image stays unchanged, polling slows from 1×/s to once every 5s, dramatically reducing banner frequency.
-- Runs in serviceMode: closing the panel does not stop monitoring.
+1. Open Clipboard Image Archive in Eagle. Press P to find it.
+2. Choose a destination Eagle folder under “Save to”. If the list is empty, create a folder in Eagle and reopen the panel.
+3. Turn on “Auto-save copied images” and wait for “Running”.
+4. Copy an image. When it appears in Recent saves, click it to find the original in Eagle.
 
-【Privacy】
-- Zero external network requests
-- No uploads / no analytics / no telemetry
-- Everything happens locally
-- Settings stored in localStorage (sandboxed per plugin)
-- Temporary image files in OS tmpdir, auto-cleaned after import
+Taking screenshots
 
-Built for users who just want copied images to land where they belong — and to stop thinking about it.
-```
+On macOS, click “Take Screenshot” and drag to select an area. Press Esc to cancel. Your Mac may ask for Screen Recording permission.
+On Windows, press Win+Shift+S and make sure the snipping tool copies the selection to the clipboard. The Windows panel has no built-in screenshot button.
 
----
+Auto-save is off by default. Copied images and system screenshots stay out of Eagle until you turn it on. On a Mac, choose a folder to enable the screenshot button. With auto-save off, the button sends the selection to the clipboard only. Copy an image again if it was on your clipboard before you started.
 
-## 5. 隐私声明（Privacy Policy）
+Files and duplicates
 
-```
-剪贴板图片留存 (Clipboard Image Archive) does not collect, transmit, or share any data.
+To import local images, open Settings and turn on “Save copied image files”. Select the files and press Cmd+C in Finder on macOS or Ctrl+C in File Explorer on Windows. The plugin checks up to 50 files per copy. Download cloud-only files first.
 
-- No external network requests are made by this plugin.
-- No analytics, telemetry, or crash reporting is performed.
-- User settings are stored locally via the webview's localStorage API.
-- Clipboard image data is held in memory only for the duration of import; temporary files are written to the OS temp directory and immediately deleted after successful import to Eagle.
-- The plugin reads the system clipboard, imports local image files into the selected Eagle folder, and uses the OS temporary directory while processing clipboard images.
-- For optional multi-file import it invokes the built-in macOS `osascript` command locally.
+All images go to the same folder. If you used separate destinations before, confirm one folder after upgrading. Existing images stay where they are. By default, the plugin skips images it recognizes as duplicates. To keep a second copy, choose “Save another copy”, wait 30 seconds and copy the image again. If Eagle asks, choose to keep both.
 
-On macOS 14+ (Sonoma), the system may display a "Pasted from Eagle" banner when the plugin reads the clipboard. This is macOS system behavior, not a privacy concern caused by the plugin. The plugin uses adaptive polling to minimize banner frequency when the clipboard is idle.
+Auto-save continues when you close the panel while Eagle is running. Turn it off to pause. Imports already sent to Eagle may finish. A save can take a few seconds after a period of inactivity. Copying images in quick succession can cause some to be missed. Check your destination after switching libraries. If Eagle reports a version mismatch, check the app version on each device and let syncing finish.
 
-Contact: lc4t0.0@gmail.com
-Source code: https://github.com/lc4t/copy2eagle
+Permissions and privacy
+
+Auto-save reads your clipboard in the background. The plugin runs locally, makes no external network requests and leaves originals untouched. On macOS, system tools check clipboard changes, copied files and local file availability.
+
+On Windows, a Windows PowerShell process checks for clipboard changes until you turn off auto-save. If the helper cannot run, the plugin checks periodically. Importing files also uses PowerShell to read the list of copied files. Some apps offer only a legacy bitmap format, which can shift the saved image by a few pixels. Import a PNG file when exact alignment matters.
+
+Settings and counts stay on this computer. Temporary images are removed after Eagle responds. Default tags and notes include your computer name. File imports also include the source path in the notes. These details may travel with the images if you sync or share your library.
 ```
 
----
+## 版本更新内容
 
-## 6. License 声明（提交时需填）
+### 中文更新日志
 
-> **MIT License**
->
-> Copyright (c) 2026 lc4t
->
-> Full text is included in the package root `LICENSE` file.
+```text
+现在可以在 macOS 和 Windows 上使用同一个安装包。Mac 上点「立即截图」，Windows 上按 Win+Shift+S。Windows 在剪贴板变化时会通知插件读取新图片。Mac 修复了在 Finder 中一次复制多张图片时漏存的问题。
 
----
+主面板只选一个保存位置，命名、标签和去重选项移到了「设置」。以前用过不同文件夹的用户，升级后请先确认位置。已保存的图片留在原处。
 
-## 7. 资产清单（提交前必须就位）
-
-参见 [release-checklist.md §1](release-checklist.md#1-设计资产必须)：
-
-- [x] Logo 512×512 PNG（透明背景，32×32 可读）
-- [x] 首图 / 封面图 1800×1200：`assets/plugin-center/cover-1800x1200.png`
-- [x] 功能截图 3 张：`assets/plugin-center/screenshot-*.png`
-
----
-
-## 8. 给 reviewer 的备注（提交时可选）
-
+启动和刷新记录时减少了对同步资源库的读取。遇到库版本不兼容或目标文件夹丢失时，自动保存会暂停。导入较慢时，面板会提示等待，不会反复提交同一张图。
 ```
-Tech notes:
-- This release is macOS-only. The manifest explicitly sets
-  "platform": "mac".
-- Runs in serviceMode (background monitoring)
-- All clipboard / filesystem access is local; no network calls
-- Adaptive polling implementation specifically addresses macOS 14 Sonoma
-  "Pasted from" banner concerns
-- Multi-file clipboard support uses macOS osascript via child_process
-  with a 2s timeout; declared in the privacy section
-- Windows support is intentionally excluded from this Plugin Center
-  submission because Windows real-device smoke tests found unresolved
-  clipboard runtime behavior. It will be handled in separate test builds.
-- The cover image has been adjusted to 1800×1200 (3:2) for review.
 
-Thanks for reviewing!
+### English changelog
+
+```text
+Use one installer for macOS and Windows. Click Take Screenshot on Mac or press Win+Shift+S on Windows. On Windows, clipboard changes now wake the importer. On macOS, the plugin now picks up images it used to miss in Finder selections.
+
+Choose one folder for all images. If you used separate destinations before, confirm your folder after upgrading. Existing images stay where they are. Naming, tags and duplicate options are now in Settings.
+
+Starting auto-save and refreshing history now require fewer reads from synced libraries. Auto-save pauses if the library version is incompatible or a folder is missing. Slow imports show a waiting message without resubmitting the image.
 ```
+
+## 中文隐私说明
+
+```text
+开启自动保存后，插件在后台读取剪贴板。关掉开关会停止监听，已交给 Eagle 的导入仍可能完成。插件不发起外部网络请求，不上传数据，也没有统计或跟踪服务。
+
+macOS 用 screencapture 框选，可能需要录屏权限。osascript 检查剪贴板变化并按需读取文件列表，stat 检查本机文件状态。
+
+Windows 在监听期间运行一个系统自带的 Windows PowerShell 进程，向插件报告剪贴板变化序号和格式标记。这个进程不传送图片、文字或文件路径。关闭自动保存或退出 Eagle 后它会停止。开启文件复制选项后，插件另用短命令读取复制的文件列表。插件不下载程序、不安装服务，也不调整系统策略。
+
+设置和计数保存在本机。导入剪贴板图片时，插件把图片暂存到系统临时目录，等 Eagle 返回结果后清理。文件导入直接使用原文件路径，不修改原件。默认标签和图片备注含主机名，批量导入的备注还会记录来源路径。共享或同步资源库时，图片、标签和备注可能一起同步。
+
+联系作者 lc4t0.0@gmail.com
+项目主页 https://github.com/lc4t/copy2eagle
+```
+
+## Privacy Policy
+
+```text
+Auto-save reads the clipboard in the background while enabled. Turning it off stops monitoring. Imports already sent to Eagle may finish. The plugin makes no external network requests, uploads no data and uses no analytics or tracking services.
+
+On macOS, screencapture may need Screen Recording permission. The plugin uses osascript to check clipboard changes and read copied file lists when needed, and stat to check local file availability.
+
+On Windows, a built-in Windows PowerShell process reports clipboard sequence numbers and format flags. It does not send images, text or file paths to the plugin. It stops when you turn off auto-save or quit Eagle. If you enable file imports, a separate short command reads the list of copied files. The plugin does not download programs, install services or change system policies.
+
+Settings and counts stay on your computer. Clipboard images are stored temporarily until Eagle responds. File imports use the original path and leave the file untouched. Default tags and notes include your computer name. File imports also record the source path in the notes. These details may be shared with your images if you sync or share the library.
+
+Contact lc4t0.0@gmail.com
+Project https://github.com/lc4t/copy2eagle
+```
+
+## 给审核人员的备注
+
+```text
+中英文简介都写明了保存的内容和位置。两种语言的介绍都补充了首次使用时选择文件夹和开启自动保存的步骤。安装包的 platform 为 all，macOS 和 Windows 共用同一份安装包。
+
+在空的 Eagle 文件夹中测试。先选择「保存位置」，开启「自动保存复制的图片」，等状态显示「正在运行」。复制一张图片，等它出现在「最近保存」里。
+
+macOS 上点「立即截图」，按 Esc 取消，文件夹仍应只有一张图。再点一次，框选另一处内容，文件夹应有两张图。关掉自动保存后，按钮截图只进入剪贴板。插件用 screencapture 框选，osascript 检查剪贴板和文件列表，stat 检查文件状态。
+
+Windows 上按 Win+Shift+S 框选不同内容，文件夹应有两张图。面板没有内置截图按钮。监听期间，Windows PowerShell 只向插件报告剪贴板变化序号和格式。关掉自动保存后，监听进程退出。如被系统策略禁用，剪贴板图片改用定时检查，文件列表可能无法读取。
+
+两端都可在「设置」中开启「保存复制的图片文件」，用 Finder 的 Cmd+C 或资源管理器的 Ctrl+C 复制本机图片。Windows 单独调用 PowerShell 读取文件列表。插件无需账号，不上传数据，也不改写资源库版本。
+```
+
+## Notes for reviewers
+
+```text
+Both summaries now describe what gets saved and where. Both descriptions explain how to select a folder and turn on auto-save. The installer uses platform “all” for macOS and Windows.
+
+Start with an empty Eagle folder. Select it under “Save to”, turn on “Auto-save copied images” and wait for “Running”. Copy an image and wait for it to appear in Recent saves.
+
+On macOS, click “Take Screenshot” and press Esc. The folder should still contain one image. Click again and select a different area. You should now see two images. With auto-save off, the button copies to the clipboard only. The plugin uses screencapture for selection, osascript for clipboard changes and file lists, and stat for file availability.
+
+On Windows, press Win+Shift+S to copy a different selection. You should now see two images. There is no built-in screenshot button. A Windows PowerShell helper reports only sequence numbers and format flags while monitoring. It exits when auto-save is switched off. If blocked by system policy, the plugin polls for images and may be unable to read file lists.
+
+For local files, turn on “Save copied image files” in Settings, then use Cmd+C in Finder or Ctrl+C in File Explorer. Windows uses a separate PowerShell command to read file lists. No account is required. The plugin does not upload data or change the library version.
+```
+
+## 上传素材
+
+- [插件图标](../logo.png) · 512 × 512
+- [中文封面](../assets/plugin-center/cover-1800x1200.png)、[英文封面](../assets/plugin-center/cover-en-1800x1200.png) · 各 1800 × 1200
+- [首次设置](../assets/plugin-center/screenshot-01-overview.png)、[保存结果](../assets/plugin-center/screenshot-02-eagle-result.png)、[批量保存本机图片](../assets/plugin-center/screenshot-03-settings.png) · 各 1280 × 800
+- [Start auto-save](../assets/plugin-center/screenshot-en-01-overview.png)、[Find saved images](../assets/plugin-center/screenshot-en-02-eagle-result.png)、[Copy local files](../assets/plugin-center/screenshot-en-03-settings.png) · 各 1280 × 800
+- [MIT License](../LICENSE) 和 [提审检查清单](release-checklist.md)

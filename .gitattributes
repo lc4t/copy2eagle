@@ -1,0 +1,11 @@
+# Keep repository-only tooling and local work notes out of source archives.
+.agent-doc export-ignore
+.claude export-ignore
+.entire export-ignore
+.codex export-ignore
+AGENTS.md export-ignore
+AGENT.RULES.md export-ignore
+CLAUDE.md export-ignore
+OPINION.md export-ignore
+RESULT.md export-ignore
+docs/design-brief.md export-ignore

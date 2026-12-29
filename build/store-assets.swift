@@ -1,234 +1,164 @@
 import AppKit
 
-struct Crop {
-    let x: CGFloat
-    let top: CGFloat
-    let width: CGFloat
-    let height: CGFloat
+// 在新画布中排版实际 Eagle 面板。界面截图只做等比放置，不裁切或重绘控件。
+let args = CommandLine.arguments
+let coverOnly = args.count == 5 && args[1] == "--cover-only"
+let english = args.count == 7 && args[6] == "--en"
+guard coverOnly || english || args.count == 6 else {
+    fatalError("Usage: store-assets.swift <background> <enabled> <result> <settings> <output-dir> [--en]")
 }
 
-let baseCanvasSize = NSSize(width: 1280, height: 800)
-let coverCanvasSize = NSSize(width: 1800, height: 1200)
-var canvasSize = baseCanvasSize
-
-func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
-    NSColor(
-        red: CGFloat((hex >> 16) & 0xff) / 255,
-        green: CGFloat((hex >> 8) & 0xff) / 255,
-        blue: CGFloat(hex & 0xff) / 255,
-        alpha: alpha
-    )
+func color(_ rgb: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+    NSColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+            blue: CGFloat(rgb & 255) / 255, alpha: alpha)
 }
 
 func load(_ path: String) -> NSImage {
-    guard let image = NSImage(contentsOfFile: path) else {
-        fatalError("Cannot load image: \(path)")
+    guard let image = NSImage(contentsOfFile: path), let rep = image.representations.first else {
+        fatalError("Cannot load \(path)")
     }
-    if let rep = image.representations.first {
-        image.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-    }
+    image.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
     return image
 }
 
-func sourceRect(for image: NSImage, crop: Crop) -> NSRect {
-    NSRect(
-        x: crop.x,
-        y: image.size.height - crop.top - crop.height,
-        width: crop.width,
-        height: crop.height
-    )
-}
+let navy = color(0x102849)
+let body = color(0x385370)
+let accent = color(0x1265CE)
+let canvas = NSSize(width: 1280, height: 800)
+let cover = NSSize(width: 1800, height: 1200)
+let source = load(coverOnly ? args[2] : args[1])
+let result = load(args[3])
+let logo = load("logo.png")
+let out = URL(fileURLWithPath: coverOnly ? args[4] : args[5])
 
-func drawAspectFill(_ image: NSImage, in rect: NSRect) {
-    let scale = max(rect.width / image.size.width, rect.height / image.size.height)
-    let sourceWidth = rect.width / scale
-    let sourceHeight = rect.height / scale
-    let source = NSRect(
-        x: (image.size.width - sourceWidth) / 2,
-        y: (image.size.height - sourceHeight) / 2,
-        width: sourceWidth,
-        height: sourceHeight
-    )
-    image.draw(in: rect, from: source, operation: .sourceOver, fraction: 1)
-}
-
-func drawCard(_ image: NSImage, crop: Crop, top: CGFloat, left: CGFloat, width: CGFloat, height: CGFloat) {
-    let rect = NSRect(x: left, y: canvasSize.height - top - height, width: width, height: height)
-    NSGraphicsContext.saveGraphicsState()
-    let shadow = NSShadow()
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.20)
-    shadow.shadowBlurRadius = 24
-    shadow.shadowOffset = NSSize(width: 0, height: -8)
-    shadow.set()
-    color(0xffffff).setFill()
-    NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18).fill()
-    NSGraphicsContext.restoreGraphicsState()
-
-    NSGraphicsContext.saveGraphicsState()
-    NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18).addClip()
-    image.draw(in: rect, from: sourceRect(for: image, crop: crop), operation: .sourceOver, fraction: 1)
-    NSGraphicsContext.restoreGraphicsState()
-}
-
-func drawText(
-    _ text: String,
-    top: CGFloat,
-    left: CGFloat,
-    width: CGFloat,
-    size: CGFloat,
-    weight: NSFont.Weight,
-    textColor: NSColor,
-    lineHeight: CGFloat? = nil
-) {
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.lineBreakMode = .byWordWrapping
-    paragraph.maximumLineHeight = lineHeight ?? size * 1.35
-    paragraph.minimumLineHeight = lineHeight ?? size * 1.35
-    let attributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: size, weight: weight),
-        .foregroundColor: textColor,
-        .paragraphStyle: paragraph,
-    ]
-    let height = max(100, (lineHeight ?? size * 1.35) * 4)
-    let rect = NSRect(x: left, y: canvasSize.height - top - height, width: width, height: height)
-    NSString(string: text).draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
-}
-
-func drawPill(_ text: String, top: CGFloat, left: CGFloat, width: CGFloat, scale: CGFloat = 1) {
-    let height: CGFloat = 44 * scale
-    let rect = NSRect(x: left, y: canvasSize.height - top - height, width: width, height: height)
-    color(0x1677ff, alpha: 0.10).setFill()
-    NSBezierPath(roundedRect: rect, xRadius: 22 * scale, yRadius: 22 * scale).fill()
-    drawText(
-        text,
-        top: top + 7 * scale,
-        left: left + 18 * scale,
-        width: width - 36 * scale,
-        size: 20 * scale,
-        weight: .medium,
-        textColor: color(0x0b63ce)
-    )
-}
-
-func withCanvasSize<T>(_ size: NSSize, _ body: () -> T) -> T {
-    let previous = canvasSize
-    canvasSize = size
-    defer { canvasSize = previous }
-    return body()
-}
-
-func makeImage(background: NSColor, draw: () -> Void) -> NSBitmapImageRep {
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: Int(canvasSize.width),
-        pixelsHigh: Int(canvasSize.height),
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
+func page(_ size: NSSize, to url: URL, draw: () -> Void) throws {
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
     )!
-    rep.size = canvasSize
-    let context = NSGraphicsContext(bitmapImageRep: rep)!
+    bitmap.size = size
+    let context = NSGraphicsContext(bitmapImageRep: bitmap)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
-    background.setFill()
-    NSBezierPath(rect: NSRect(origin: .zero, size: canvasSize)).fill()
+    context.imageInterpolation = .high
+    color(0xF2F7FF).setFill()
+    NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
     draw()
     context.flushGraphics()
     NSGraphicsContext.restoreGraphicsState()
-    return rep
+    try bitmap.representation(using: .png, properties: [:])!.write(to: url, options: .atomic)
 }
 
-func write(_ rep: NSBitmapImageRep, to path: String) {
-    guard let data = rep.representation(using: .png, properties: [:]) else {
-        fatalError("Cannot encode PNG: \(path)")
+// 固定换行，超过安全边距时直接让构建报错。
+func line(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat, size: CGFloat,
+          weight: NSFont.Weight, ink: NSColor, height: CGFloat = 800) {
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: weight),
+                                              .foregroundColor: ink]
+    let string = text as NSString
+    let bounds = string.size(withAttributes: attrs)
+    precondition(bounds.width <= width && y + bounds.height <= height, "Text overflow \(text)")
+    string.draw(at: NSPoint(x: x, y: height - y - bounds.height), withAttributes: attrs)
+}
+
+func panel(_ shot: NSImage, x: CGFloat, y: CGFloat, width: CGFloat, pageHeight: CGFloat) {
+    let height = width * shot.size.height / shot.size.width
+    precondition(y >= 0 && y + height <= pageHeight, "Panel overflow")
+    let rect = NSRect(x: x, y: pageHeight - y - height, width: width, height: height)
+    let radius: CGFloat = 18
+    let backing = NSBezierPath(roundedRect: rect.insetBy(dx: -5, dy: -5), xRadius: radius, yRadius: radius)
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = color(0x112C52, 0.25)
+    shadow.shadowBlurRadius = 34
+    shadow.shadowOffset = NSSize(width: 0, height: -15)
+    shadow.set()
+    color(0x1F1F1F).setFill()
+    backing.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    shot.draw(in: rect)
+}
+
+func makeCover(to url: URL) throws {
+    try page(cover, to: url) {
+        let w = cover.height * source.size.width / source.size.height
+        source.draw(in: NSRect(x: (cover.width - w) / 2, y: 0, width: w, height: cover.height))
+        logo.draw(in: NSRect(x: 108, y: 826, width: 150, height: 150))
+        line("Eagle  ·  macOS  /  Windows", x: 280, y: 276, width: 600,
+             size: 36, weight: .semibold, ink: accent, height: 1200)
+        if english {
+            line("Clipboard Image", x: 122, y: 396, width: 850, size: 96, weight: .bold, ink: navy, height: 1200)
+            line("Archive", x: 122, y: 504, width: 850, size: 96, weight: .bold, ink: navy, height: 1200)
+            line("Save copied images and screenshots", x: 128, y: 682, width: 855, size: 43, weight: .medium, ink: body, height: 1200)
+            line("to one Eagle folder.", x: 128, y: 742, width: 855, size: 43, weight: .medium, ink: body, height: 1200)
+        } else {
+            line("剪贴板图片留存", x: 122, y: 423, width: 858, size: 103, weight: .bold, ink: navy, height: 1200)
+            line("复制图片或框选截图，", x: 130, y: 633, width: 804, size: 50, weight: .medium, ink: body, height: 1200)
+            line("自动存进指定的 Eagle 文件夹。", x: 130, y: 709, width: 820, size: 50, weight: .medium, ink: body, height: 1200)
+        }
+        let width: CGFloat = 610
+        let y = (cover.height - width * result.size.height / result.size.width) / 2
+        panel(result, x: 1045, y: y, width: width, pageHeight: cover.height)
+        line(english ? "Shown on macOS" : "图为 macOS 界面", x: 1233, y: 1074, width: 380,
+             size: 28, weight: .medium, ink: body, height: cover.height)
     }
-    try! data.write(to: URL(fileURLWithPath: path))
 }
 
-guard CommandLine.arguments.count == 6 else {
-    fatalError("Usage: store-assets.swift <background> <overview> <eagle> <settings> <output-dir>")
-}
-
-let background = load(CommandLine.arguments[1])
-let overview = load(CommandLine.arguments[2])
-let eagle = load(CommandLine.arguments[3])
-let settings = load(CommandLine.arguments[4])
-let outputDir = CommandLine.arguments[5]
-try! FileManager.default.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
-
-let cover = withCanvasSize(coverCanvasSize) {
-    makeImage(background: color(0xf4f8ff)) {
-        let s: CGFloat = 1.5
-        let xOffset: CGFloat = -60
-
-        drawAspectFill(background, in: NSRect(origin: .zero, size: canvasSize))
-        color(0xffffff, alpha: 0.70).setFill()
-        NSBezierPath(
-            roundedRect: NSRect(x: xOffset + 48 * s, y: canvasSize.height - 82 * s - 636 * s, width: 610 * s, height: 636 * s),
-            xRadius: 32 * s,
-            yRadius: 32 * s
-        ).fill()
-        drawText("剪贴板图片留存", top: 142 * s, left: xOffset + 92 * s, width: 520 * s, size: 58 * s, weight: .bold, textColor: color(0x12233f))
-        drawText("复制图片，自动出现在 Eagle", top: 242 * s, left: xOffset + 92 * s, width: 510 * s, size: 32 * s, weight: .medium, textColor: color(0x38506f))
-        drawPill("剪贴板 · 截图 · 自动归档", top: 342 * s, left: xOffset + 92 * s, width: 310 * s, scale: s)
-        drawText("macOS · Windows", top: 420 * s, left: xOffset + 94 * s, width: 330 * s, size: 23 * s, weight: .regular, textColor: color(0x607896))
-        drawCard(
-            overview,
-            crop: Crop(x: 0, top: 0, width: 838, height: 1030),
-            top: 64 * s,
-            left: xOffset + 790 * s,
-            width: 430 * s,
-            height: 664 * s
-        )
+func feature(_ number: String, title: String, caption: [String], shot: NSImage, file: String) throws {
+    try page(canvas, to: out.appendingPathComponent(file)) {
+        let width: CGFloat = min(456, 692 * shot.size.width / shot.size.height)
+        let height = width * shot.size.height / shot.size.width
+        panel(shot, x: 968 - width / 2, y: (800 - height) / 2, width: width, pageHeight: 800)
+        line(number, x: 82, y: 152, width: 62, size: 28, weight: .bold, ink: accent)
+        accent.setFill()
+        NSBezierPath(rect: NSRect(x: 146, y: 630, width: 50, height: 2)).fill()
+        line(english ? "Clipboard Image Archive  /  macOS" : "剪贴板图片留存  /  macOS 界面", x: 216, y: 153, width: 460, size: 25, weight: .medium, ink: body)
+        line(title, x: 80, y: 260, width: 600, size: 55, weight: .bold, ink: navy)
+        for (i, text) in caption.enumerated() {
+            line(text, x: 84, y: 382 + CGFloat(i * 52), width: 595, size: 27, weight: .regular, ink: body)
+        }
     }
 }
-write(cover, to: "\(outputDir)/cover-1800x1200.png")
 
-let overviewShot = makeImage(background: color(0xeff5ff)) {
-    drawText("复制即保存", top: 140, left: 64, width: 500, size: 54, weight: .bold, textColor: color(0x12233f))
-    drawText("剪贴板图片和截图\n自动归档到指定文件夹", top: 235, left: 66, width: 500, size: 28, weight: .regular, textColor: color(0x4e6685), lineHeight: 44)
-    drawPill("后台持续运行", top: 380, left: 66, width: 190)
-    drawPill("本地处理", top: 442, left: 66, width: 150)
-    drawCard(
-        overview,
-        crop: Crop(x: 0, top: 0, width: 838, height: 1000),
-        top: 44,
-        left: 660,
-        width: 566,
-        height: 675
-    )
+if coverOnly {
+    try makeCover(to: out)
+} else {
+    let enabled = load(args[2])
+    let settings = load(args[4])
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    if english {
+        try makeCover(to: out.appendingPathComponent("cover-en-1800x1200.png"))
+        try feature("01", title: "Start auto-save", caption: [
+            "Choose a folder under “Save to”.",
+            "Turn on “Auto-save copied images”.",
+            "When you see “Running”, copy an image."
+        ], shot: enabled, file: "screenshot-en-01-overview.png")
+        try feature("02", title: "Find saved images", caption: [
+            "On macOS, click “Take Screenshot”.",
+            "On Windows, press Win+Shift+S.",
+            "Click a recent save to find it in Eagle."
+        ], shot: result, file: "screenshot-en-02-eagle-result.png")
+        try feature("03", title: "Copy local files", caption: [
+            "In Settings, turn on “Save copied image files”.",
+            "In Finder, select files and press Cmd+C.",
+            "In File Explorer, use Ctrl+C."
+        ], shot: settings, file: "screenshot-en-03-settings.png")
+    } else {
+        try makeCover(to: out.appendingPathComponent("cover-1800x1200.png"))
+        try feature("01", title: "开启自动保存", caption: [
+            "先选择一个 Eagle 文件夹，",
+            "再打开「自动保存复制的图片」。",
+            "看到「正在运行」后，就可以复制图片了。"
+        ], shot: enabled, file: "screenshot-01-overview.png")
+        try feature("02", title: "查看刚保存的图片", caption: [
+            "macOS 上点「立即截图」框选。",
+            "Windows 上按 Win+Shift+S 框选。",
+            "点「最近保存」里的记录，在 Eagle 中查看。"
+        ], shot: result, file: "screenshot-02-eagle-result.png")
+        try feature("03", title: "批量保存本机图片", caption: [
+            "打开「设置」里的「保存复制的图片文件」。",
+            "在 Finder 选好图片，按 Cmd+C。",
+            "在资源管理器里选好图片，按 Ctrl+C。"
+        ], shot: settings, file: "screenshot-03-settings.png")
+    }
 }
-write(overviewShot, to: "\(outputDir)/screenshot-01-overview.png")
-
-let eagleShot = makeImage(background: color(0xf3f6fb)) {
-    drawText("保存结果清清楚楚", top: 26, left: 72, width: 600, size: 42, weight: .bold, textColor: color(0x12233f))
-    drawText("在 Eagle 中直接查看刚刚导入的图片", top: 82, left: 74, width: 650, size: 24, weight: .regular, textColor: color(0x607896))
-    drawCard(
-        eagle,
-        crop: Crop(x: 480, top: 70, width: 1420, height: 850),
-        top: 138,
-        left: 70,
-        width: 1140,
-        height: 682
-    )
-}
-write(eagleShot, to: "\(outputDir)/screenshot-02-eagle-result.png")
-
-let settingsShot = makeImage(background: color(0xeff5ff)) {
-    drawText("灵活，但不复杂", top: 150, left: 70, width: 520, size: 52, weight: .bold, textColor: color(0x12233f))
-    drawText("自定义命名\n智能去重\n按来源分流", top: 265, left: 74, width: 460, size: 31, weight: .medium, textColor: color(0x38506f), lineHeight: 58)
-    drawPill("默认设置即可使用", top: 500, left: 72, width: 230)
-    drawCard(
-        settings,
-        crop: Crop(x: 0, top: 620, width: 920, height: 1280),
-        top: 48,
-        left: 700,
-        width: 503,
-        height: 700
-    )
-}
-write(settingsShot, to: "\(outputDir)/screenshot-03-settings.png")

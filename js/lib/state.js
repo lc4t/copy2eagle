@@ -26,7 +26,8 @@
  * @property {string} theme
  */
 
-const { RECENT_IMPORTS_CAP } = require('./constants')
+const { RECENT_IMPORTS_CAP, HOST_SLOW_MS, HOST_READ_TIMEOUT_MS } = require('./constants')
+const { shortDate } = require('./utils')
 
 /** @type {PluginState} */
 const state = {
@@ -43,14 +44,21 @@ const state = {
 
   // 去重相关
   hashSetByFolder: new Map(),
+  candidatesByFolder: new Map(),
+  observedHash: null,
+  observedChange: null,
+  largeClipboard: false,
+  needsBaseline: false,
   lastClipboardHash: null,
+  lastClipboardFolderId: null,
   lastClipboardAt: 0,
-  lastFormatsKey: null,
 
   // 索引相关
   indexingFolderId: null,
   indexingProgress: 0,
   indexingTotal: 0,
+  libraryPath: null,
+  slowOperations: 0,
 
   // 错误 / 重试
   pollErrorCount: 0,
@@ -61,6 +69,7 @@ const state = {
 
   // 截图按钮 → import 命名联动
   lastScreenshotAt: 0,
+  capturing: false,
 
   // 多文件去重
   lastFileBatchKey: null,
@@ -81,7 +90,7 @@ const state = {
   lastHeartbeatAt: 0,
 }
 
-// 全期计数独立 localStorage key，与 config 解耦
+// 仅保留本机日历日和累计计数，兼容只有 lifetimeCount 的旧记录。
 const STATS_KEY = 'clipboardWatcher.stats'
 
 function loadStats() {
@@ -89,8 +98,13 @@ function loadStats() {
     const raw = localStorage.getItem(STATS_KEY)
     if (raw) {
       const obj = JSON.parse(raw)
-      if (typeof obj.lifetimeCount === 'number' && obj.lifetimeCount >= 0) {
+      if (Number.isSafeInteger(obj.lifetimeCount) && obj.lifetimeCount >= 0) {
         state.lifetimeCount = obj.lifetimeCount
+      }
+      rolloverTodayIfNeeded()
+      if (obj.todayDate === state.todayDate && Number.isSafeInteger(obj.todayCount) &&
+          obj.todayCount >= 0 && obj.todayCount <= state.lifetimeCount) {
+        state.todayCount = obj.todayCount
       }
     }
   } catch {
@@ -100,7 +114,8 @@ function loadStats() {
 
 function saveStats() {
   try {
-    localStorage.setItem(STATS_KEY, JSON.stringify({ lifetimeCount: state.lifetimeCount }))
+    const { lifetimeCount, todayDate, todayCount } = state
+    localStorage.setItem(STATS_KEY, JSON.stringify({ lifetimeCount, todayDate, todayCount }))
   } catch {
     // 静默：stats 写失败不影响主流程
   }
@@ -115,9 +130,47 @@ function scheduleRender() {
   if (renderFn) renderFn()
 }
 
+// 导入只提示慢，不放弃响应。等待期间保留临时文件，并阻止重复提交。
+async function watchHost(operation) {
+  let slow = false
+  const timer = setTimeout(() => {
+    slow = true
+    state.slowOperations++
+    scheduleRender()
+  }, HOST_SLOW_MS)
+  try {
+    return await operation()
+  } finally {
+    clearTimeout(timer)
+    if (slow) {
+      state.slowOperations--
+      scheduleRender()
+    }
+  }
+}
+
+// 只对无副作用的元数据查询设上限。迟到的结果不能恢复旧轮询或覆盖新库。
+function readHost(operation) {
+  return watchHost(async () => {
+    let timeout
+    const expired = new Promise((_, reject) => {
+      timeout = setTimeout(() => {
+        const error = new Error('Metadata or file header read timed out')
+        error.code = 'ETIMEDOUT'
+        reject(error)
+      }, HOST_READ_TIMEOUT_MS)
+    })
+    try {
+      return await Promise.race([operation(), expired])
+    } finally {
+      clearTimeout(timeout)
+    }
+  })
+}
+
 // ─── 受控 mutator ───
 function rolloverTodayIfNeeded() {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = shortDate(new Date())
   if (state.todayDate !== today) {
     state.todayDate = today
     state.todayCount = 0
@@ -160,6 +213,8 @@ module.exports = {
   state,
   setRenderer,
   scheduleRender,
+  watchHost,
+  readHost,
   rolloverTodayIfNeeded,
   setRuntimeStatus,
   setLastError,

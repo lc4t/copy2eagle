@@ -4,12 +4,10 @@
  * adaptive polling（M5）：同 hash 持续 3 轮后切 idle 模式，
  * 间隔放慢到 max(用户设置, 5s)；hash 变化或图片消失立即回 normal。
  *
- * 平台分流：
- * - macOS 文件 URL 优先（v1.2.1 / #1），避免导入 Finder 预览 icon
- * - Windows 图片优先，避免 Win+Shift+S 被 CF_HDROP/FileDrop 误判挡住
+ * 文件和位图同时存在时按本机剪贴板规则分流。有变更通知时仍复用同一条轮询链。
  */
 
-const os = require('os')
+const platform = require('./platform')
 
 const {
   ALLOW_DEDUP_WINDOW_MS,
@@ -19,22 +17,21 @@ const {
   ADAPTIVE_IDLE_THRESHOLD,
   ERROR_CODES,
 } = require('./constants')
-const { computeHash } = require('./utils')
+const { computeHash, trace, errorDetail } = require('./utils')
 const {
   state,
   scheduleRender,
   setRuntimeStatus,
-  setLastError,
-  clearLastError,
+  loadStats,
 } = require('./state')
 const { acquireLease } = require('./instance')
 const {
   probeImageFormat,
   probeAnyFormat,
-  readClipboardFilePaths,
+  readFileBatch,
+  readChangeCount,
   isImagePath,
   TEXT_FORMAT_CANDIDATES,
-  FILE_URL_FORMAT_CANDIDATES,
 } = require('./clipboard')
 const {
   importImage,
@@ -43,10 +40,48 @@ const {
   detectImageSource,
   getImageDimensions,
 } = require('./import')
-const { resolveTargetFolder } = require('./config')
+const { getActiveFolderIds } = require('./config')
+const { backfillFolders } = require('./folders')
+const { assertCurrentLibrary, checkLibrary, problem } = require('./library')
 
+let generation = 0
 let pollTimer = null
-let pollInFlight = false
+let pollInFlight = null
+let monitoring = false
+let inputRevision = 0
+
+// 支持原生变更通知的平台可提前唤醒。其余平台不会创建助手或额外的计时器。
+const monitor = platform().createMonitor?.({
+  read: readClipboard,
+  idle: bumpIdleStreak,
+  resetIdle: resetIdleStreak,
+  wake(epoch, delay) {
+    if (!active(epoch) || !monitoring || state.retryAt) return false
+    if (pollTimer !== null) clearTimeout(pollTimer)
+    pollTimer = null
+    if (!pollInFlight) schedulePoll(epoch, delay)
+    return true
+  },
+  lost(lease) {
+    inputRevision++
+    state.needsBaseline = true
+    showLeaseError(lease)
+  },
+})
+
+// 扩大监听范围时，把当前内容当作起点，避免刚打开选项就导入之前复制的文件。
+async function refreshInputBaseline() {
+  if (!monitoring || state.runtimeStatus !== 'running') return
+  const revision = ++inputRevision
+  const epoch = generation
+  state.needsBaseline = true
+  if (pollInFlight) await pollInFlight
+  if (active(epoch) && revision === inputRevision && state.needsBaseline) await runPoll()
+}
+
+function pendingPoll() {
+  return pollInFlight
+}
 
 function decideClipboardHash({ hash, lastHash, lastImportAt, strategy, now }) {
   if (hash !== lastHash) return { sameHash: false, shouldImport: true }
@@ -93,6 +128,7 @@ function resetIdleStreak() {
 
 function getEffectiveIntervalMs() {
   const base = state.config.intervalMs
+  if (monitor && !monitor.sample) return base
   if (state.adaptiveMode === 'idle') return Math.max(base, ADAPTIVE_IDLE_INTERVAL_MS)
   return base
 }
@@ -105,205 +141,266 @@ function markPollHealthy() {
   }
 }
 
-async function handleFileUrlClipboard() {
-  state.lastFormatsKey = null
-  resetIdleStreak()
-  if (!state.config.importMultipleFiles) {
-    markPollHealthy()
-    return
+function showLeaseError(lease) {
+  state.instanceConflict = lease.conflict
+  const code = lease.conflict ? ERROR_CODES.INSTANCE_CONFLICT : ERROR_CODES.INSTANCE_UNAVAILABLE
+  if (state.lastError !== code) {
+    setRuntimeStatus('error', code)
+    scheduleRender()
   }
-
-  const paths = await readClipboardFilePaths()
-  if (!paths.length) {
-    markPollHealthy()
-    return
-  }
-  const imagePaths = paths.filter(isImagePath)
-  if (!imagePaths.length) {
-    markPollHealthy()
-    return
-  }
-  const batchKey = fileBatchKey(imagePaths)
-  if (batchKey && batchKey === state.lastFileBatchKey) {
-    markPollHealthy()
-    return
-  }
-  state.lastFileBatchKey = batchKey
-  // v1.4：多文件按 source='files' 解析
-  const folderId = resolveTargetFolder('files', state.config)
-  const { added, skipped } = await importFileBatch(imagePaths, folderId)
-  eagle.log.info(
-    `[clipboard-watcher] multi-file (from file-url) added=${added} skipped=${skipped} total=${imagePaths.length}`
-  )
-  markPollHealthy()
 }
 
-// ─── 主循环 ───
-function startPolling() {
+async function handleFileUrlClipboard(current, baseline, sample) {
+  state.largeClipboard = false
+  state.observedHash = null
+  state.observedChange = null
+  if (!state.config.importMultipleFiles) {
+    state.lastFileBatchKey = null
+    return
+  }
+  const { paths, changeCount } = await readFileBatch()
+  if (!current() || !state.config.importMultipleFiles) return
+  // 等待短时系统命令时剪贴板可能变化，新的事件交给下一轮。
+  if (sample && sample !== monitor?.sample) return
+  if (sample && !paths.length) return false
+  const imagePaths = paths.filter(isImagePath)
+  trace?.('files', { count: imagePaths.length, baseline })
+  const batchKey = fileBatchKey(imagePaths, sample?.seq ?? changeCount)
+  if (baseline || !batchKey || batchKey === state.lastFileBatchKey) {
+    state.lastFileBatchKey = batchKey
+    bumpIdleStreak()
+    return
+  }
+  resetIdleStreak()
+  const folderId = state.config.folderId
+  const valid = () => current() && state.config.importMultipleFiles
+  // 中途停用或宿主结果不明时，也不得重放已经提交过的批次。
+  state.lastFileBatchKey = batchKey
+  const { added, skipped, failed } = await importFileBatch(imagePaths, folderId, valid)
+  if (!valid()) return
+  eagle.log.info(`[clipboard-watcher] file batch: added=${added} skipped=${skipped} failed=${failed}`)
+}
+
+async function handleImage(img, baseline, change, current) {
+  state.lastFileBatchKey = null
+  const buffer = img.toPNG()
+  const hash = computeHash(buffer)
+  trace?.('png', { valid: !!hash && buffer.length > 0 })
+  if (!hash || !buffer.length) return false
+
+  const source = detectImageSource()
+  state.lastScreenshotAt = 0
+  const folderId = state.config.folderId
+  const strategy = state.config.duplicateStrategy
+  // 启用时只记住已有内容。允许重复也必须观察到新动作，静置不定时重写。
+  const same = hash === state.observedHash && state.observedChange === null
+  // 大图反复解码和编码开销高。下一轮先记下变更序号，以后静置时跳过解码。
+  state.largeClipboard = buffer.length >= 4 * 1024 * 1024
+  if (!state.largeClipboard && typeof img.getSize === 'function') {
+    try {
+      const { width, height } = img.getSize()
+      state.largeClipboard = width * height >= 4000000
+    } catch {}
+  }
+  state.observedChange = strategy === 'allow' || state.largeClipboard ? change : null
+  trace?.('dedup', () => ({ same, baseline, known: !!state.hashSetByFolder.get(folderId)?.has(hash) }))
+  if (!baseline && same && source !== 'screenshot') {
+    bumpIdleStreak()
+    return
+  }
+  if (baseline) {
+    state.observedHash = hash
+    return
+  }
+  resetIdleStreak()
+  const previous = strategy === 'allow' && state.lastClipboardFolderId === folderId
+    ? state.lastClipboardHash : null
+  const decision = decideClipboardHash({
+    hash, lastHash: previous, lastImportAt: state.lastClipboardAt, strategy,
+  })
+  if (!decision.shouldImport || (strategy === 'skip' && state.hashSetByFolder.get(folderId)?.has(hash))) {
+    state.observedHash = hash
+    return
+  }
+  const dims = getImageDimensions(img)
+  await importImage(buffer, hash, folderId, { source, dims, current })
+}
+
+async function readClipboard(current, baseline = false, sample = null) {
+  const { preferImage, fileFormats, additionalFileFormats } = platform()
+  const probe = probeImageFormat()
+  if (!probe.available && (!preferImage || typeof eagle.clipboard?.readImage !== 'function')) {
+    throw new Error('eagle.clipboard.has is unavailable')
+  }
+
+  // 文件复制附带的预览图不能当作原件保存。
+  const hasFileUrl = sample ? sample.files : probeAnyFormat(fileFormats) ||
+    !!(additionalFileFormats && state.config.importMultipleFiles && probeAnyFormat(additionalFileFormats))
+  trace?.('formats', { image: !!probe.format, files: hasFileUrl, baseline })
+  if (hasFileUrl && !preferImage) return handleFileUrlClipboard(current, baseline)
+  if (probe.format || preferImage) {
+    if (!state.config.importMixedContent && (sample?.text || probeAnyFormat(TEXT_FORMAT_CANDIDATES))) {
+      if (preferImage && hasFileUrl) return handleFileUrlClipboard(current, baseline, sample)
+      state.largeClipboard = false
+      state.lastFileBatchKey = null
+      state.observedHash = null
+      state.observedChange = null
+      bumpIdleStreak()
+      return
+    }
+    let change = sample?.seq ?? null
+    if (!preferImage && (baseline || state.largeClipboard || state.observedChange !== null ||
+        state.config.duplicateStrategy === 'allow')) {
+      // 截图完成时刚检查过序号。首轮直接复用，避免为同一张图重复调用系统命令。
+      change = state.lastScreenshotAt && !baseline && state.observedChange !== null
+        ? state.observedChange : await readChangeCount()
+      if (!current()) return
+      if (baseline && change !== null) {
+        state.largeClipboard = false
+        state.observedChange = change
+        state.observedHash = state.lastFileBatchKey = null
+        state.lastScreenshotAt = 0
+        return
+      }
+      if (state.observedChange !== null) {
+        if (change === null) throw new Error('Clipboard change count unavailable')
+        if (change === state.observedChange && !state.lastScreenshotAt) {
+          bumpIdleStreak()
+          return
+        }
+      }
+      // 等待系统返回序号期间复制的文件可能带有预览图标，留给下一轮重新分类。
+      if (probeAnyFormat(fileFormats)) return
+    }
+    const img = eagle.clipboard.readImage()
+    const usable = img && typeof img.isEmpty === 'function' && !img.isEmpty()
+    trace?.('image', () => ({ object: !!img, async: typeof img?.then === 'function', hasEmpty: typeof img?.isEmpty === 'function', usable: !!usable }))
+    if (usable) return handleImage(img, baseline, change, current)
+  }
+  if (hasFileUrl) return handleFileUrlClipboard(current, baseline, sample)
+  if (sample?.image) return false
+  state.largeClipboard = false
+  state.lastFileBatchKey = null
+  state.observedHash = null
+  state.observedChange = null
+  state.lastScreenshotAt = 0
+  resetIdleStreak()
+}
+
+function active(epoch) {
+  return epoch === generation && state.config?.enabled && !state.config.needsFolderConfirmation && !!state.config.folderId
+}
+
+async function startPolling() {
   stopPolling()
-  if (!state.config.enabled || !state.config.folderId) return
+  const epoch = generation
+  if (!active(epoch)) return
+  monitoring = true
   state.sameHashStreak = 0
   state.adaptiveMode = 'normal'
-  schedulePoll(true)
+  if (state.needsBaseline && state.runtimeStatus !== 'error') {
+    await runPoll()
+    schedulePoll(epoch, getEffectiveIntervalMs())
+  } else {
+    schedulePoll(epoch, 0)
+  }
 }
 
 function stopPolling() {
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+  monitoring = false
+  generation++
+  monitor?.stop()
+  if (pollTimer !== null) clearTimeout(pollTimer)
+  pollTimer = null
+  stopRetryTicker()
+  state.retryAt = 0
+  state.pollErrorCount = 0
 }
 
-function schedulePoll(immediate) {
-  if (!state.config.enabled || !state.config.folderId) return
-  const delay = immediate ? 0 : getEffectiveIntervalMs()
-  pollTimer = setTimeout(async () => {
+// 普通轮询与出错退避共用一个计时器。旧回调即使晚返回，也不能复活旧链。
+function schedulePoll(epoch, delay) {
+  if (!active(epoch) || pollTimer !== null) return
+  const timer = setTimeout(async () => {
+    if (!active(epoch) || timer !== pollTimer) return
     pollTimer = null
+    if (state.retryAt) {
+      stopRetryTicker()
+      state.retryAt = 0
+      state.pollErrorCount = 0
+    }
     await runPoll()
-    schedulePoll(false)
+    if (!active(epoch)) return
+    const next = state.retryAt ? Math.max(0, state.retryAt - Date.now()) : getEffectiveIntervalMs()
+    schedulePoll(epoch, next)
   }, delay)
+  pollTimer = timer
 }
 
 async function runPoll() {
-  if (pollInFlight) return
-  pollInFlight = true
+  const epoch = generation
+  const revision = inputRevision
+  const current = () => active(epoch) && revision === inputRevision
+  if (pollInFlight || !current() || state.retryAt > Date.now()) return
+  let done
+  pollInFlight = new Promise(resolve => { done = resolve })
+  monitor?.begin()
   try {
-    if (!state.config.enabled || !state.config.folderId) return
-
-    // v1.5.3 / M17：单 owner lease。非 owner 只观察，不覆盖当前 owner。
+    assertCurrentLibrary()
     const lease = acquireLease()
-    state.instanceConflict = lease.conflict
-    if (!lease.owned && lease.conflict) {
-      if (state.lastError !== ERROR_CODES.INSTANCE_CONFLICT) {
-        setLastError(ERROR_CODES.INSTANCE_CONFLICT)
-        setRuntimeStatus('error')
-        scheduleRender()
-      }
+    trace?.('tick', () => ({ owned: lease.owned, conflict: !!lease.conflict, baseline: state.needsBaseline, delay: getEffectiveIntervalMs() }))
+    if (!lease.owned) {
+      if (monitor?.active) return monitor.onLeaseLoss(lease)
+      if (lease.conflict || lease.unavailable) showLeaseError(lease)
       return
     }
-    if (!lease.owned) return
-    if (state.lastError === ERROR_CODES.INSTANCE_CONFLICT) {
-      // 旧实例消失，自动恢复
-      clearLastError()
-      setRuntimeStatus('running')
-      scheduleRender()
-    }
-
-    const platform = os.platform()
-    const probe = probeImageFormat()
-    if (!probe.available) {
-      if (platform !== 'win32' || !eagle.clipboard || typeof eagle.clipboard.readImage !== 'function') {
-        throw new Error('eagle.clipboard.has is unavailable')
+    if (state.instanceConflict || state.lastError === ERROR_CODES.INSTANCE_CONFLICT ||
+        state.lastError === ERROR_CODES.INSTANCE_UNAVAILABLE) {
+      // 之前未获租约的实例不回填。接管后必须重新确认当前库与保存位置。
+      await checkLibrary(getActiveFolderIds())
+      if (!current()) return
+      if (!await backfillFolders(getActiveFolderIds(), { force: true, current })) {
+        throw problem(ERROR_CODES.BACKFILL_FAILED)
       }
-      eagle.log.warn('[clipboard-watcher] clipboard.has unavailable; using Windows readImage fallback')
+      if (!current()) return
+      state.instanceConflict = null
+      loadStats()
+      state.needsBaseline = true
     }
-
-    const hasFileUrl = probeAnyFormat(FILE_URL_FORMAT_CANDIDATES)
-    // 文件 URL 优先（v1.2.1 / #1）：macOS Finder 复制文件时系统会同时塞预览 icon，
-    // 见到 file URL 就走多文件路径，icon 整段跳过。
-    // Windows 的 Win+Shift+S 可能误命中 CF_HDROP/FileDrop；Windows 改为先读图。
-    if (hasFileUrl && platform !== 'win32') {
-      await handleFileUrlClipboard()
-      return
+    if (state.capturing) return
+    if (monitor && monitoring) await monitor.poll(epoch, current)
+    else await readClipboard(current, state.needsBaseline)
+    if (current()) {
+      state.needsBaseline = false
+      markPollHealthy()
     }
-
-    const shouldReadImage = !!probe.format || platform === 'win32'
-    if (shouldReadImage) {
-      // 单图（无 file URL，是真图）
-      if (!state.config.importMixedContent && probeAnyFormat(TEXT_FORMAT_CANDIDATES)) {
-        state.lastFormatsKey = probe.format || 'win32-direct-image'
-        bumpIdleStreak()
-        markPollHealthy()
-        return
-      }
-
-      const img = eagle.clipboard.readImage()
-      if (img && typeof img.isEmpty === 'function' && !img.isEmpty()) {
-        const buffer = img.toPNG()
-        const hash = computeHash(buffer)
-        if (!hash) {
-          markPollHealthy()
-          return
-        }
-
-        const hashDecision = decideClipboardHash({
-          hash,
-          lastHash: state.lastClipboardHash,
-          lastImportAt: state.lastClipboardAt,
-          strategy: state.config.duplicateStrategy,
-        })
-        state.lastFormatsKey = probe.format || 'win32-direct-image'
-        if (hashDecision.sameHash) bumpIdleStreak()
-        else resetIdleStreak()
-        if (!hashDecision.shouldImport) {
-          markPollHealthy()
-          return
-        }
-
-        // v1.4：单图按 source（screenshot / clipboard）解析目标文件夹
-        const source = detectImageSource()
-        const folderId = resolveTargetFolder(source, state.config)
-
-        if (state.config.duplicateStrategy === 'skip') {
-          const set = state.hashSetByFolder.get(folderId)
-          if (set && set.has(hash)) {
-            state.lastClipboardHash = hash
-            markPollHealthy()
-            return
-          }
-        }
-
-        const dims = getImageDimensions(img)
-        await importImage(buffer, hash, folderId, { source, dims })
-        markPollHealthy()
-        return
-      }
-    }
-
-    if (hasFileUrl) {
-      await handleFileUrlClipboard()
-      return
-    }
-
-    // 既无图也无 file URL：剪贴板空闲或仅文本
-    state.lastFormatsKey = null
-    resetIdleStreak()
-    markPollHealthy()
   } catch (err) {
-    const detail = err && err.stack ? err.stack : err && err.message ? err.message : String(err)
-    eagle.log.error(`[clipboard-watcher] poll error: ${detail}`)
-    state.pollErrorCount += 1
-    setLastError(ERROR_CODES.POLL_FAILED)
-    setRuntimeStatus('error')
-    scheduleRender()
-
-    if (state.pollErrorCount >= POLL_ERROR_THRESHOLD) {
+    if (!current()) return
+    const code = err.watcherCode || ERROR_CODES.POLL_FAILED
+    trace?.('error', { poll: code === ERROR_CODES.POLL_FAILED })
+    eagle.log.error(`[clipboard-watcher] ${code}: ${errorDetail(err)}`)
+    setRuntimeStatus('error', code)
+    if (code === ERROR_CODES.POLL_FAILED) {
+      if (++state.pollErrorCount >= POLL_ERROR_THRESHOLD) {
+        state.retryAt = Date.now() + POLL_RETRY_MS
+        startRetryTicker()
+      }
+    } else if (code === ERROR_CODES.INSTANCE_CONFLICT || code === ERROR_CODES.INSTANCE_UNAVAILABLE) {
+      // 提交前的最后一次复核也可能失去租约。停止信号，保留轮询用于重新接管。
+      monitor?.onLeaseLoss({ conflict: state.instanceConflict })
+    } else {
+      // 库不兼容、路径无效或写入结果不明时，不把同一图片当作可重试的剪贴板读取错误。
       stopPolling()
-      state.retryAt = Date.now() + POLL_RETRY_MS
-      startRetryTicker()
-      eagle.log.warn(`[clipboard-watcher] poll suspended; retry in ${POLL_RETRY_MS}ms`)
-      setTimeout(() => {
-        stopRetryTicker()
-        state.retryAt = 0
-        if (state.config.enabled && state.config.folderId) {
-          state.pollErrorCount = 0
-          setRuntimeStatus('running')
-          scheduleRender()
-          startPolling()
-        }
-      }, POLL_RETRY_MS)
     }
+    scheduleRender()
   } finally {
-    pollInFlight = false
+    pollInFlight = null
+    done()
+    if (monitor?.nextDelay != null && active(epoch) && !state.retryAt) schedulePoll(epoch, monitor.nextDelay)
   }
 }
 
 module.exports = {
-  startPolling,
-  stopPolling,
-  runPoll,
-  getEffectiveIntervalMs,
-  bumpIdleStreak,
-  resetIdleStreak,
-  decideClipboardHash,
+  startPolling, stopPolling, runPoll, pendingPoll, refreshInputBaseline, showLeaseError, getEffectiveIntervalMs,
+  bumpIdleStreak, resetIdleStreak, decideClipboardHash,
+  onLeaseLoss: monitor?.onLeaseLoss,
 }

@@ -5,7 +5,7 @@
  */
 
 const CONFIG_KEY = 'clipboardWatcher'
-const CONFIG_VERSION = 2
+const CONFIG_VERSION = 3
 
 const ALLOWED_DUPLICATE_STRATEGIES = ['skip', 'allow']
 
@@ -13,13 +13,17 @@ const ALLOWED_DUPLICATE_STRATEGIES = ['skip', 'allow']
 const ALLOW_DEDUP_WINDOW_MS = 30000           // allow 模式下剪贴板防抖窗口
 const POLL_RETRY_MS = 5000                    // poll 错误自动重试间隔
 const NOTIFICATION_MIN_GAP_MS = 1500          // 通知节流，避免连续粘贴刷屏
-const BACKFILL_FRESH_MS = 5000                // onPluginShow 触发回填的节流窗口
+const BACKFILL_FRESH_MS = 30000               // 仅手动刷新、目标变化和首次启用强制刷新
+const HOST_SLOW_MS = 10000                    // 慢请求只提示等待，不能重发未确认的写入
+const HOST_READ_TIMEOUT_MS = 30000            // 只用于可放弃结果的元数据查询
+const LIBRARY_CHECK_MS = 5000                 // 一批文件内短暂复用版本检查
 const SCREENSHOT_NAME_WINDOW_MS = 5000        // 截图按钮后多久内的导入命名为 Screenshot
-const SHELL_TIMEOUT_MS = 2000                 // osascript / PowerShell 单次调用超时
+const SCREENSHOT_TIMEOUT_MS = 120000          // 避免未结束的系统选区一直占用监听器
+const SHELL_TIMEOUT_MS = 2000                 // 系统命令单次调用超时
 
 // 阈值
 const POLL_ERROR_THRESHOLD = 3                // 连续多少次轮询错误后暂停
-const BACKFILL_YIELD_EVERY = 20               // 回填每多少 item 让出主线程一次
+const BACKFILL_YIELD_EVERY = 500              // 仅处理元数据，分批让出主线程
 const ADAPTIVE_IDLE_INTERVAL_MS = 5000        // adaptive idle 模式下的最小轮询间隔
 const ADAPTIVE_IDLE_THRESHOLD = 3             // 同 hash 持续多少次后进 idle 模式
 const RECENT_IMPORTS_CAP = 5                  // 最近导入历史长度
@@ -48,13 +52,6 @@ const TEXT_FORMAT_CANDIDATES = [
   'public.html',
 ]
 
-const FILE_URL_FORMAT_CANDIDATES = [
-  'public.file-url',
-  'NSFilenamesPboardType',
-  'CF_HDROP',
-  'FileDrop',
-]
-
 const IMAGE_FILE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tiff', '.tif', '.heic', '.svg', '.avif',
 ])
@@ -67,11 +64,18 @@ const ERROR_CODES = {
   NO_FOLDER_SELECTED: 'NO_FOLDER_SELECTED',
   SCREENSHOT_UNSUPPORTED: 'SCREENSHOT_UNSUPPORTED',
   SCREENSHOT_FAILED: 'SCREENSHOT_FAILED',
+  SCREENSHOT_UNVERIFIED: 'SCREENSHOT_UNVERIFIED',
   BACKFILL_FAILED: 'BACKFILL_FAILED',
   POLL_FAILED: 'POLL_FAILED',
   IMPORT_FAILED: 'IMPORT_FAILED',
   TMP_WRITE_FAILED: 'TMP_WRITE_FAILED',
   INSTANCE_CONFLICT: 'INSTANCE_CONFLICT',
+  INSTANCE_UNAVAILABLE: 'INSTANCE_UNAVAILABLE',
+  LIBRARY_NEWER: 'LIBRARY_NEWER',
+  LIBRARY_UNAVAILABLE: 'LIBRARY_UNAVAILABLE',
+  LIBRARY_CHANGED: 'LIBRARY_CHANGED',
+  FOLDER_MISSING: 'FOLDER_MISSING',
+  FILE_UNAVAILABLE: 'FILE_UNAVAILABLE',
   UNKNOWN: 'UNKNOWN',
 }
 
@@ -83,7 +87,11 @@ module.exports = {
   POLL_RETRY_MS,
   NOTIFICATION_MIN_GAP_MS,
   BACKFILL_FRESH_MS,
+  HOST_SLOW_MS,
+  HOST_READ_TIMEOUT_MS,
+  LIBRARY_CHECK_MS,
   SCREENSHOT_NAME_WINDOW_MS,
+  SCREENSHOT_TIMEOUT_MS,
   SHELL_TIMEOUT_MS,
   POLL_ERROR_THRESHOLD,
   BACKFILL_YIELD_EVERY,
@@ -94,7 +102,6 @@ module.exports = {
   TMP_DIR_NAME,
   IMAGE_FORMAT_CANDIDATES,
   TEXT_FORMAT_CANDIDATES,
-  FILE_URL_FORMAT_CANDIDATES,
   IMAGE_FILE_EXTS,
   ERROR_CODES,
 }

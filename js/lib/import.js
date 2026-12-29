@@ -14,20 +14,24 @@ const path = require('path')
 const {
   TMP_DIR_NAME,
   SCREENSHOT_NAME_WINDOW_MS,
+  LIBRARY_CHECK_MS,
   ERROR_CODES,
 } = require('./constants')
 const {
+  trace,
+  errorDetail,
   nowStamp,
   tmpFileStamp,
   parseTags,
   getHostname,
-  computeHash,
   renderTemplate,
   shortDate,
   shortTime,
 } = require('./utils')
 const {
   state,
+  watchHost,
+  readHost,
   scheduleRender,
   setLastError,
   pushRecentImport,
@@ -35,6 +39,11 @@ const {
   rolloverTodayIfNeeded,
 } = require('./state')
 const { maybeNotify, maybeNotifyError } = require('./notification')
+const { readFileHash } = require('./files')
+const { alreadySaved } = require('./folders')
+const { problem, libraryPath, checkLibrary, assertCurrentLibrary } = require('./library')
+const { acquireLease } = require('./instance')
+const { t } = require('./i18n')
 const { isImagePath } = require('./clipboard')
 
 function detectImageSource() {
@@ -93,160 +102,145 @@ function buildAnnotation(source, dims) {
   return parts.join('\n')
 }
 
-function cleanupTmp(p) {
+async function cleanupTmp(file) {
   try {
-    if (fs.existsSync(p)) fs.unlinkSync(p)
+    await fs.promises.unlink(file)
   } catch (err) {
-    eagle.log.warn(`[clipboard-watcher] cleanup tmp failed: ${err && err.message ? err.message : err}`)
+    if (err.code !== 'ENOENT') eagle.log.warn(`[clipboard-watcher] cleanup failed: ${errorDetail(err)}`)
   }
 }
 
-async function importImage(buffer, hash, folderId, options) {
-  const opts = options || {}
-  const tmpRoot = path.join(os.tmpdir(), TMP_DIR_NAME)
+// 已进入宿主的导入不能取消。只在收到有效 ID 后计数，等待期间绝不重新提交。
+async function submit(file, folderId, name, annotation, current) {
+  if (!current()) return null
+  assertCurrentLibrary()
+  const submittedLibrary = libraryPath()
+  const lease = acquireLease()
+  if (!lease.owned) {
+    state.instanceConflict = lease.conflict
+    throw problem(lease.conflict ? ERROR_CODES.INSTANCE_CONFLICT : ERROR_CODES.INSTANCE_UNAVAILABLE)
+  }
+  const options = { name, folders: [folderId], tags: parseTags(state.config.tags), annotation }
+  let id
   try {
-    fs.mkdirSync(tmpRoot, { recursive: true })
+    trace?.('submit')
+    id = await watchHost(() => eagle.item.addFromPath(file, options))
+    trace?.('receipt', { valid: typeof id === 'string' && !!id.trim() })
   } catch (err) {
-    eagle.log.error(`[clipboard-watcher] mkdir tmp failed: ${err.message}`)
-    setLastError(ERROR_CODES.TMP_WRITE_FAILED)
-    maybeNotifyError(require('./i18n').t('notify.tmp_failed'))
-    throw err
+    eagle.log.error(`[clipboard-watcher] addFromPath failed: ${errorDetail(err)}`)
+    throw problem(ERROR_CODES.IMPORT_FAILED)
   }
-
-  const ts = new Date()
-  const source = opts.source || detectImageSource()
-  const dims = opts.dims || ''
-  rolloverTodayIfNeeded()
-  const tmpPath = path.join(tmpRoot, `${source}-${tmpFileStamp(ts)}.png`)
-  try {
-    fs.writeFileSync(tmpPath, buffer)
-  } catch (err) {
-    eagle.log.error(`[clipboard-watcher] write tmp failed: ${err.message}`)
-    setLastError(ERROR_CODES.TMP_WRITE_FAILED)
-    cleanupTmp(tmpPath)
-    maybeNotifyError(require('./i18n').t('notify.tmp_failed'))
-    throw err
+  if (typeof id !== 'string' || !id.trim()) throw problem(ERROR_CODES.IMPORT_FAILED)
+  if (submittedLibrary !== libraryPath() ||
+      (state.libraryPath && state.libraryPath !== submittedLibrary)) {
+    throw problem(ERROR_CODES.LIBRARY_CHANGED)
   }
+  return id
+}
 
-  const name = buildItemName(source, dims, ts)
-  const annotation = buildAnnotation(source, dims)
-  const tags = parseTags(state.config.tags)
-  const folders = [folderId]
-
-  let itemId = null
-  try {
-    const result = await eagle.item.addFromPath(tmpPath, { name, folders, tags, annotation })
-    if (typeof result === 'string' && result) itemId = result
-  } catch (err) {
-    eagle.log.error(`[clipboard-watcher] addFromPath failed: ${err && err.message ? err.message : err}`)
-    setLastError(ERROR_CODES.IMPORT_FAILED)
-    cleanupTmp(tmpPath)
-    maybeNotifyError(require('./i18n').t('notify.import_failed'))
-    throw err
-  }
-
-  // 成功
-  let set = state.hashSetByFolder.get(folderId)
-  if (!set) {
-    set = new Set()
-    state.hashSetByFolder.set(folderId, set)
-  }
-  set.add(hash)
-
-  state.lastClipboardHash = hash
-  state.lastClipboardAt = Date.now()
-
+function recordImport(folderId, hash, entry) {
+  if (!state.hashSetByFolder.has(folderId)) state.hashSetByFolder.set(folderId, new Set())
+  state.hashSetByFolder.get(folderId).add(hash)
   incrementToday()
-  pushRecentImport({
-    name,
-    folderLabel: state.folderIndex.get(folderId) || folderId,
-    importedAt: nowStamp(ts),
-    source,
-    dims,
-    itemId,
-  })
-
-  cleanupTmp(tmpPath)
-  maybeNotify(state.folderIndex.get(folderId) || folderId)
-  scheduleRender()
+  pushRecentImport({ ...entry, folderLabel: state.folderIndex.get(folderId) || folderId })
 }
 
-function fileBatchKey(paths) {
-  if (!paths.length) return null
-  let mtimeMs = 0
+async function importImage(buffer, hash, folderId, options = {}) {
+  const { source = detectImageSource(), dims = '', current = () => true } = options
+  const ts = new Date()
+  const tmpRoot = path.join(os.tmpdir(), TMP_DIR_NAME)
+  const suffix = Math.random().toString(36).slice(2)
+  const tmpPath = path.join(tmpRoot, `${source}-${tmpFileStamp(ts)}-${suffix}.png`)
+  await checkLibrary(folderId)
+  const checkedAt = Date.now()
+  if (!current()) return false
   try {
-    mtimeMs = fs.statSync(paths[0]).mtimeMs
-  } catch {}
-  return `${paths.length}|${paths[0]}|${mtimeMs}`
+    await fs.promises.mkdir(tmpRoot, { recursive: true, mode: 0o700 })
+    if (!current()) return false
+    await fs.promises.writeFile(tmpPath, buffer, { flag: 'wx', mode: 0o600 })
+  } catch (err) {
+    if (err.code !== 'EEXIST') await cleanupTmp(tmpPath)
+    if (current()) maybeNotifyError(t('notify.tmp_failed'))
+    err.watcherCode = ERROR_CODES.TMP_WRITE_FAILED
+    throw err
+  }
+  try {
+    rolloverTodayIfNeeded()
+    if (current() && Date.now() - checkedAt >= LIBRARY_CHECK_MS) await checkLibrary(folderId)
+    const name = buildItemName(source, dims, ts)
+    const itemId = await submit(tmpPath, folderId, name, buildAnnotation(source, dims), current)
+    if (!itemId) return false
+    recordImport(folderId, hash, { name, importedAt: nowStamp(ts), source, dims, itemId })
+    state.observedHash = state.lastClipboardHash = hash
+    state.lastClipboardFolderId = folderId
+    state.lastClipboardAt = Date.now()
+    if (current()) maybeNotify(state.folderIndex.get(folderId) || folderId)
+    scheduleRender()
+    return true
+  } catch (err) {
+    if (current() && err.watcherCode === ERROR_CODES.IMPORT_FAILED) maybeNotifyError(t('notify.import_failed'))
+    throw err
+  } finally {
+    await cleanupTmp(tmpPath)
+  }
 }
 
-async function importFileBatch(paths, folderId) {
+function fileBatchKey(paths, changeCount) {
+  // 不在每轮轮询中 stat 云盘文件。剪贴板切换到其他类型时清掉本批次。
+  return paths.length ? JSON.stringify([changeCount, paths]) : null
+}
+
+async function importFileBatch(paths, folderId, current = () => true) {
   let added = 0
   let skipped = 0
-  for (const p of paths) {
+  let failed = 0
+  let checkedAt = null
+  for (const file of paths) {
+    if (!current()) break
+    let fingerprint
     try {
-      if (!fs.existsSync(p)) {
+      fingerprint = await readHost(() => readFileHash(file))
+      if (!current()) break
+      if (state.config.duplicateStrategy === 'skip' &&
+          await alreadySaved(folderId, fingerprint.hash, fingerprint.size, current)) {
         skipped++
         continue
-      }
-      const buffer = fs.readFileSync(p)
-      const hash = computeHash(buffer)
-      if (!hash) {
-        skipped++
-        continue
-      }
-      if (state.config.duplicateStrategy === 'skip') {
-        const set = state.hashSetByFolder.get(folderId)
-        if (set && set.has(hash)) {
-          skipped++
-          continue
-        }
-      }
-
-      const baseName = path.basename(p, path.extname(p))
-      const tags = parseTags(state.config.tags)
-      try {
-        const result = await eagle.item.addFromPath(p, {
-          name: baseName,
-          folders: [folderId],
-          tags,
-          annotation: `Source: Multi-file clipboard\nFrom: ${p}\nImported by 剪贴板图片留存 @ ${getHostname()}`,
-        })
-        const itemId = typeof result === 'string' ? result : null
-        let set = state.hashSetByFolder.get(folderId)
-        if (!set) {
-          set = new Set()
-          state.hashSetByFolder.set(folderId, set)
-        }
-        set.add(hash)
-        added++
-        incrementToday()
-        pushRecentImport({
-          name: baseName,
-          folderLabel: state.folderIndex.get(folderId) || folderId,
-          importedAt: nowStamp(),
-          source: 'files',
-          dims: '',
-          itemId,
-        })
-      } catch (err) {
-        skipped++
-        eagle.log.warn(`[clipboard-watcher] addFromPath failed for ${p}: ${err && err.message ? err.message : err}`)
       }
     } catch (err) {
-      skipped++
-      eagle.log.warn(`[clipboard-watcher] file batch item failed ${p}: ${err && err.message ? err.message : err}`)
+      if (err.watcherCode === ERROR_CODES.LIBRARY_CHANGED) throw err
+      failed++
+      eagle.log.warn(`[clipboard-watcher] skipped unreadable file: ${errorDetail(err, err.code || err.watcherCode || 'unavailable')}`)
+      // 同步服务卡在一次读取时停止本批，避免其余文件排队挤占工作线程。
+      if (err.code === 'ETIMEDOUT') {
+        failed = paths.length - added - skipped
+        break
+      }
+      continue
     }
+    if (!current()) break
+    // 同一批次短时间复用检查，避免 50 次连续读取库信息。
+    if (checkedAt === null || Date.now() - checkedAt >= LIBRARY_CHECK_MS) {
+      await checkLibrary(folderId)
+      checkedAt = Date.now()
+    }
+    const name = path.basename(file, path.extname(file))
+    const annotation = `Source: Multi-file clipboard\nFrom: ${file}\nImported by 剪贴板图片留存 @ ${getHostname()}`
+    const itemId = await submit(file, folderId, name, annotation, current)
+    if (!itemId) break
+    recordImport(folderId, fingerprint.hash, { name, importedAt: nowStamp(), source: 'files', dims: '', itemId })
+    added++
   }
-
-  if (added > 0) {
-    maybeNotify(state.folderIndex.get(folderId) || folderId, added)
-  } else if (skipped > 0 && paths.length > 0) {
-    const { t } = require('./i18n')
-    maybeNotifyError(t('notify.multi_all_failed', null, paths.length))
+  if (current()) {
+    if (failed) {
+      setLastError(ERROR_CODES.FILE_UNAVAILABLE)
+      maybeNotifyError(t('notify.multi_failed', null, failed))
+    } else {
+      if (state.lastError === ERROR_CODES.FILE_UNAVAILABLE) setLastError(null)
+      if (added > 0) maybeNotify(state.folderIndex.get(folderId) || folderId, added)
+    }
+    scheduleRender()
   }
-  scheduleRender()
-  return { added, skipped }
+  return { added, skipped, failed }
 }
 
 async function openItem(itemId) {
@@ -255,7 +249,7 @@ async function openItem(itemId) {
     await eagle.item.open(itemId)
     return true
   } catch (err) {
-    eagle.log.warn(`[clipboard-watcher] open item failed: ${err && err.message ? err.message : err}`)
+    eagle.log.warn(`[clipboard-watcher] open item failed: ${errorDetail(err, err?.message || err)}`)
     return false
   }
 }

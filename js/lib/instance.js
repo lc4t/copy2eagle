@@ -27,7 +27,7 @@ const LEASE_TTL_MS = 12000
 const LEASE_RENEW_MS = 2000
 const LEGACY_GUARD_MS = 200
 // 与 manifest.json / package.json 同步——bundler 不会动它，需手动 bump
-const PLUGIN_VERSION = '1.5.8'
+const PLUGIN_VERSION = '1.6.0'
 let leaseTimer = null
 let legacyGuardTimer = null
 
@@ -59,7 +59,7 @@ function toConflict(lease) {
 
 /**
  * 获取或续租单 owner lease。
- * localStorage 不可用时 fail-open，避免锁实现本身让插件停止工作。
+ * 无法确认所有权时暂停导入。异常记录不应让两个实例都认为自己是 owner。
  * 新 lease 首次写入后先等待一轮再工作，避免两个实例同时启动时都通过首次检查。
  * @returns {{owned:boolean, conflict:{otherInstanceId:string,otherVersion:string}|null}}
  */
@@ -68,9 +68,15 @@ function acquireLease(now) {
   const currentTime = typeof now === 'number' ? now : Date.now()
   try {
     const current = readRecord(LEASE_KEY)
-    const isFresh = current && currentTime - Number(current.ts || 0) < LEASE_TTL_MS
+    const isFresh = current && Math.abs(currentTime - Number(current.ts || 0)) < LEASE_TTL_MS
     if (isFresh && current.instanceId !== state.instanceId) {
       return { owned: false, conflict: toConflict(current) }
+    }
+    // 轮询和提交前仍回读所有权，但不在 500 ms 轮询和同一批次的每张图片上重复写存储。
+    const age = currentTime - Number(current?.ts || 0)
+    if (isFresh && age >= 0 && age < LEASE_RENEW_MS && current.ts === state.lastHeartbeatAt) {
+      const legacy = readRecord(LEGACY_HEARTBEAT_KEY)
+      if (legacy && legacy.instanceId === state.instanceId) return { owned: true, conflict: null }
     }
 
     const next = JSON.stringify({
@@ -94,9 +100,9 @@ function acquireLease(now) {
       return { owned: false, conflict: toConflict(confirmed) }
     }
 
-    return { owned: true, conflict: null }
+    return { owned: !!confirmed, conflict: null }
   } catch {
-    return { owned: true, conflict: null }
+    return { owned: false, conflict: null, unavailable: true }
   }
 }
 
@@ -137,11 +143,15 @@ function guardLegacyHeartbeat(now) {
   }
 }
 
-function startLeaseMaintenance() {
-  if (leaseTimer || legacyGuardTimer) return
-  acquireLease()
-  leaseTimer = setInterval(() => acquireLease(), LEASE_RENEW_MS)
+function startLeaseMaintenance(onLoss) {
+  if (leaseTimer || legacyGuardTimer) return acquireLease()
+  const initial = acquireLease()
+  leaseTimer = setInterval(() => {
+    const lease = acquireLease()
+    if (!lease.owned) onLoss?.(lease)
+  }, LEASE_RENEW_MS)
   legacyGuardTimer = setInterval(() => guardLegacyHeartbeat(), LEGACY_GUARD_MS)
+  return initial
 }
 
 function stopLeaseMaintenance() {

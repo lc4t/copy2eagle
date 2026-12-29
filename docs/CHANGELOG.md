@@ -5,7 +5,22 @@ Format: [Keep a Changelog](https://keepachangelog.com) | Versioning: Major.Minor
 
 ## [Unreleased]
 
-_（待 v1.6+ 累积）_
+## [1.6.0](https://github.com/lc4t/copy2eagle/releases/tag/v1.6.0) · Built 2026-12-28
+
+### Changed
+
+- Build folder duplicate indexes from Eagle metadata, without opening originals at startup or on refresh. Read only local file headers for matching file candidates during Finder imports.
+- Pause before writing when the library version, destination or instance ownership cannot be verified. Stop listening on a library switch.
+- Serialize imports, show slow Eagle responses and avoid resubmitting pending writes. Remove temporary images once the request settles.
+- Ignore existing clipboard contents on startup and listen for new copy actions. Fix repeated saves of stationary images and missing files in Finder selections.
+- Preserve daily and lifetime counters across restarts. Improve screenshot cancellation, folder selection and status messages.
+- Use one folder for clipboard images, button screenshots and file imports. Pause on upgrade if earlier destinations differed. Keep previous choices locally and leave existing images in place.
+- Put everyday controls and recent saves on the main panel. Move less frequent options to Settings and follow the Eagle interface language.
+- Leave the clipboard baseline intact when a selection cannot be confirmed. Explain how to check Screen Recording permission if a capture fails.
+- Ship a single Eagle package for macOS and Windows. Load only the current system’s clipboard integration. Keep Windows diagnostics in a separate development build.
+- On Windows, listen for clipboard changes so that background captures from Win+Shift+S wake the importer. Fall back to polling if the Windows PowerShell helper is unavailable. Read file lists as UTF-8.
+- Keep the screenshot button on macOS. On Windows, use the system snipping shortcut. A legacy bitmap without PNG data can still shift by a few pixels.
+- Update both store descriptions and macOS screenshots. Verify the runtime file list and compare exported files with the built sources.
 
 ---
 
@@ -355,7 +370,7 @@ Hotfix [#1](https://github.com/lc4t/copy2eagle/issues/1)。
 ### 设计决策
 
 - ADR-001 ~ ADR-011（详见 [docs/decisions.md](decisions.md)）
-- K1 ~ K14 知识沉淀（详见 [.agent-doc/knowledge.md](../.agent-doc/knowledge.md)）
+- 整理了首批 14 条 Eagle 接口使用记录
 
 ### 原 Unreleased 详情
 

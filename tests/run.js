@@ -32,6 +32,16 @@ global.eagle = {
   },
   app: {
     theme: Promise.resolve('LIGHT'),
+    version: '4.0.0',
+  },
+  library: {
+    path: '/test/Fixture.library',
+    async info() {
+      return {
+        applicationVersion: '4.0.0',
+        folders: ['folder-win', 'folder-mac', 'folder', 'main', 'clips', 'clips-a', 'clips-b'].map(id => ({ id })),
+      }
+    },
   },
   clipboard: {
     has() {
@@ -78,6 +88,16 @@ Object.defineProperty(global, 'navigator', {
   configurable: true,
 })
 
+// 传统用例验证没有序号助手时也可直接读取，不允许测试在真实桌面创建观察进程。
+const child = require('node:child_process')
+const nativeSpawn = child.spawn
+try {
+  child.spawn = () => { throw Error('Monitor disabled in tests') }
+  require('../js/lib/windows')
+} finally {
+  child.spawn = nativeSpawn
+}
+
 const { state } = require('../js/lib/state')
 const {
   acquireLease,
@@ -88,7 +108,7 @@ const {
 } = require('../js/lib/instance')
 const { decideClipboardHash, runPoll } = require('../js/lib/poll')
 const { backfillFolder, backfillFolders } = require('../js/lib/folders')
-const { getActiveFolderIds } = require('../js/lib/config')
+const { legacyFolderIds, getActiveFolderIds, normalizeConfig } = require('../js/lib/config')
 const { importImage } = require('../js/lib/import')
 const { readClipboardFilePaths } = require('../js/lib/clipboard')
 
@@ -109,9 +129,12 @@ function resetState() {
   state.lastError = null
   state.runtimeStatus = 'idle'
   state.hashSetByFolder = new Map()
+  state.candidatesByFolder = new Map()
+  state.observedHash = null
+  state.libraryPath = null
+  state.lastClipboardFolderId = null
   state.lastClipboardHash = null
   state.lastClipboardAt = 0
-  state.lastFormatsKey = null
   state.indexingFolderId = null
   state.indexingProgress = 0
   state.indexingTotal = 0
@@ -140,7 +163,7 @@ test('single-owner lease does not let contenders overwrite a fresh owner', () =>
     owned: false,
     conflict: {
       otherInstanceId: 'instance-a',
-      otherVersion: '1.5.8',
+      otherVersion: PLUGIN_VERSION,
     },
   })
   assert.equal(JSON.parse(storage.get('clipboardWatcher.lease.v2')).instanceId, 'instance-a')
@@ -160,7 +183,7 @@ test('runtime and package versions stay synchronized', () => {
   assert.match(html, new RegExp(`>v${PLUGIN_VERSION.replace(/\./g, '\\.')}<`))
 })
 
-test('store identity is macOS-only, MIT, and ships a production PNG icon', () => {
+test('store identity covers macOS and Windows, MIT, and ships a production PNG icon', () => {
   const root = path.join(__dirname, '..')
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
@@ -171,7 +194,11 @@ test('store identity is macOS-only, MIT, and ships a production PNG icon', () =>
   const cover = fs.readFileSync(path.join(root, 'assets/plugin-center/cover-1800x1200.png'))
 
   assert.equal(manifest.name, '剪贴板图片留存')
-  assert.equal(manifest.platform, 'mac')
+  assert.equal(manifest.platform, 'all')
+  assert.equal(manifest.arch, 'all')
+  assert.equal(manifest.main.serviceMode, true)
+  assert.equal(manifest.devTools, false)
+  assert.equal(manifest.main.url, 'index.html')
   assert.equal(manifest.id, '06343a32-d63f-4a04-bdcc-a0ca1e6f12aa')
   assert.match(
     manifest.id,
@@ -185,8 +212,11 @@ test('store identity is macOS-only, MIT, and ships a production PNG icon', () =>
   assert.equal(pkg.license, 'MIT')
   assert.match(html, /<h1>剪贴板图片留存<\/h1>/)
   assert.match(license, /^MIT License/)
-  assert.match(clipboardSource, /powershell/i)
-  assert.doesNotMatch(clipboardSource, /wl-paste|xclip/i)
+  const winSource = fs.readFileSync(path.join(root, 'js/lib/windows.js'), 'utf8')
+  const macSource = fs.readFileSync(path.join(root, 'js/lib/macos.js'), 'utf8')
+  assert.match(winSource, /powershell/i)
+  assert.doesNotMatch(clipboardSource + macSource, /powershell/i)
+  assert.doesNotMatch(clipboardSource + macSource + winSource, /wl-paste|xclip/i)
   assert.equal(logo.readUInt32BE(16), 512)
   assert.equal(logo.readUInt32BE(20), 512)
   assert.ok([4, 6].includes(logo[25]), 'logo must include an alpha channel')
@@ -200,15 +230,25 @@ test('Windows multi-file clipboard invokes PowerShell FileDropList safely', asyn
     platform: 'win32',
     execFile(command, args, options, callback) {
       invocation = { command, args, options }
-      callback(null, 'C:\\Images\\one.png\r\nC:\\Images\\two.jpg\r\n')
+      callback(null, 'C:\\Images\\one.png\r\nC:\\Images\\two.jpg\r\nC:\\图像\\中文 测试.png\r\n')
     },
   })
 
-  assert.equal(invocation.command, 'powershell')
+  assert.equal(invocation.command, path.win32.join(process.env.SystemRoot || 'C:\\Windows',
+    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
   assert.deepEqual(invocation.args.slice(0, 2), ['-NoProfile', '-NonInteractive'])
   assert.match(invocation.args.at(-1), /Get-Clipboard -Format FileDropList/)
   assert.ok(invocation.options.timeout > 0)
-  assert.deepEqual(paths, ['C:\\Images\\one.png', 'C:\\Images\\two.jpg'])
+  assert.equal(invocation.options.windowsHide, true)
+  assert.equal(invocation.options.encoding, 'utf8')
+  assert.match(invocation.args.at(-1), /OutputEncoding=.*UTF8Encoding/)
+  assert.deepEqual(paths, ['C:\\Images\\one.png', 'C:\\Images\\two.jpg', 'C:\\图像\\中文 测试.png'])
+  await assert.rejects(readClipboardFilePaths({
+    platform: 'win32',
+    execFile(command, args, options, callback) {
+      callback(new Error('simulated-private-path'))
+    },
+  }), { message: 'Cannot read clipboard file list' })
 })
 
 test('Windows direct readImage fallback imports screenshots when format probing misses', async () => {
@@ -406,7 +446,7 @@ test('expired lease is claimed after one settling poll and only owner can releas
   assert.equal(storage.has('clipboardWatcher.heartbeat'), false)
 })
 
-test('v1.5.8 lease remains stable when v1.5.2 overwrites the legacy heartbeat', () => {
+test('the current lease remains stable when v1.5.2 overwrites the legacy heartbeat', () => {
   storage.clear()
   resetState()
   state.instanceId = 'instance-new'
@@ -467,7 +507,7 @@ test('clipboard hash decision preserves skip and allow semantics', () => {
   })
 })
 
-test('active route folders are unique and backfilled sequentially', async () => {
+test('legacy folder ids stay unique, only the confirmed folder is active, backfills stay sequential', async () => {
   storage.clear()
   resetState()
   itemGetCalls.length = 0
@@ -478,7 +518,10 @@ test('active route folders are unique and backfilled sequentially', async () => 
     folderIdClipboard: 'main',
     folderIdFiles: 'files',
   }
-  const ids = getActiveFolderIds(config)
+  const ids = legacyFolderIds(config)
+  const migrated = normalizeConfig(config)
+  assert.deepEqual(getActiveFolderIds(migrated), [])
+  assert.deepEqual(getActiveFolderIds(normalizeConfig({ ...migrated, needsFolderConfirmation: false })), ['main'])
   assert.deepEqual(ids, ['main', 'screenshots', 'files'])
 
   await backfillFolders(ids.concat('main'), { force: true })
@@ -517,7 +560,7 @@ test('overlapping folder backfills share one serialized queue', async () => {
   ])
 })
 
-test('route updates stop polling, rebuild the new folder, then resume', async () => {
+test('folder changes stop polling, rebuild the new folder, then resume', async () => {
   storage.clear()
   resetState()
   itemGetCalls.length = 0
@@ -552,14 +595,17 @@ test('route updates stop polling, rebuild the new folder, then resume', async ()
     nameTemplate: '{source} {dims} {timestamp}',
   }
 
-  await window.ClipboardWatcher.updateRouteFolder('folderIdClipboard', 'clips')
+  await backfillFolder('main', { force: true })
+  events.length = 0
+  await window.ClipboardWatcher.selectFolder('clips')
   itemGetHook = null
   pollEventSink = null
   assert.deepEqual(events, ['stop', 'backfill:clips', 'start'])
-  assert.equal(state.config.folderIdClipboard, 'clips')
+  assert.equal(state.config.folderIdClipboard, undefined)
+  assert.equal(state.config.folderId, 'clips')
 })
 
-test('only the latest overlapping route update can resume polling', async () => {
+test('only the latest overlapping folder change can resume polling', async () => {
   storage.clear()
   resetState()
   const events = []
@@ -590,9 +636,11 @@ test('only the latest overlapping route update can resume polling', async () => 
     nameTemplate: '{source} {dims} {timestamp}',
   }
 
-  const first = window.ClipboardWatcher.updateRouteFolder('folderIdClipboard', 'clips-a')
+  await backfillFolder('main', { force: true })
+  events.length = 0
+  const first = window.ClipboardWatcher.selectFolder('clips-a')
   await new Promise((resolve) => setImmediate(resolve))
-  const second = window.ClipboardWatcher.updateRouteFolder('folderIdClipboard', 'clips-b')
+  const second = window.ClipboardWatcher.selectFolder('clips-b')
   await new Promise((resolve) => setImmediate(resolve))
   releaseFirst()
   await Promise.all([first, second])
@@ -606,7 +654,8 @@ test('only the latest overlapping route update can resume polling', async () => 
     'backfill:clips-b',
     'start',
   ])
-  assert.equal(state.config.folderIdClipboard, 'clips-b')
+  assert.equal(state.config.folderIdClipboard, undefined)
+  assert.equal(state.config.folderId, 'clips-b')
 })
 
 test('name template counters use the next import and reset before first import of a new day', async () => {
@@ -644,11 +693,11 @@ test('a partial temporary file is removed when clipboard image writing fails', a
     nameTemplate: '{source}',
   }
 
-  const originalWriteFileSync = fs.writeFileSync
+  const originalWriteFile = fs.promises.writeFile
   let partialPath = null
-  fs.writeFileSync = (filePath, buffer) => {
+  fs.promises.writeFile = async (filePath, buffer, options) => {
     partialPath = filePath
-    originalWriteFileSync(filePath, buffer)
+    await originalWriteFile(filePath, buffer.subarray(0, 1), options)
     throw new Error('simulated partial write')
   }
 
@@ -661,7 +710,7 @@ test('a partial temporary file is removed when clipboard image writing fails', a
       /simulated partial write/
     )
   } finally {
-    fs.writeFileSync = originalWriteFileSync
+    fs.promises.writeFile = originalWriteFile
   }
 
   assert.ok(partialPath)
@@ -682,4 +731,4 @@ test('a partial temporary file is removed when clipboard image writing fails', a
     }
   }
   process.stdout.write(`\n${passed} checks passed\n`)
-})()
+})().finally(() => lifecycle.beforeExit?.())
